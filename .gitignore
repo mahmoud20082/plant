@@ -27,3 +27,4 @@ backend/**/uploads/
 ai-service/model/*.keras
 ai-service/model/*.h5
 ai-service/model/*.tflite
+ai-service/model/class_names.txt

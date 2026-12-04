@@ -1,8 +1,12 @@
 # AI service model setup
 
-FarmMind intentionally does not return fabricated disease predictions. Start the API without weights to get `/health` with `model_loaded: false`; `/predict` will respond with HTTP 503 until a real classifier is installed.
+FarmMind uses a trained PlantVillage EfficientNet classifier. Its checkpoint is excluded from Git because it is about 39 MB. Download it and generate the matching labels before starting the service:
 
-Place a TensorFlow/Keras image classifier at `model/plant_disease.keras` and a matching ordered class list at `model/labels.json`. The classifier must accept RGB 224×224 images normalized to 0–1 and return one score per label. A PlantVillage-trained MobileNetV2/EfficientNet model is a suitable starting point. Configure alternate paths with `FARMMIND_MODEL_PATH` and `FARMMIND_LABELS_PATH`. Set `FARMMIND_MIN_CONFIDENCE` to adjust the rejection threshold.
+```powershell
+powershell -ExecutionPolicy Bypass -File .\setup_model.ps1
+```
+
+The checkpoint expects RGB 224×224 pixels in the 0–255 range and returns scores for 38 PlantVillage classes. It was trained on PlantVillage images; accuracy may be lower for field photos with complex backgrounds. Treat results as an initial screening, not a confirmed diagnosis. The model is published under Apache-2.0: [model card and files](https://huggingface.co/Nefflymicn/PlantVillage-plant-disease-detection).
 
 Run from this directory:
 

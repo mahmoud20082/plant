@@ -5,9 +5,16 @@ from typing import Any
 
 import numpy as np
 from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi.middleware.cors import CORSMiddleware
 from PIL import Image, UnidentifiedImageError
 
 app = FastAPI(title="FarmMind Plant Analysis", version="1.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["GET", "POST"],
+    allow_headers=["*"],
+)
 MODEL_PATH = Path(os.getenv("FARMMIND_MODEL_PATH", "model/plant_disease.keras"))
 LABELS_PATH = Path(os.getenv("FARMMIND_LABELS_PATH", "model/labels.json"))
 MIN_CONFIDENCE = float(os.getenv("FARMMIND_MIN_CONFIDENCE", "0.55"))
@@ -60,7 +67,16 @@ def explain(label: str) -> tuple[str, list[str], list[str]]:
 
 
 @app.post("/predict")
-async def predict(file: UploadFile = File(...)) -> dict[str, Any]:
+async def predict(
+    file: UploadFile | None = File(default=None),
+    image: UploadFile | None = File(default=None),
+) -> dict[str, Any]:
+    file = file or image
+    if file is None:
+        raise HTTPException(
+            status_code=400,
+            detail={"error": "No image was attached. Send the plant photo as 'file' or 'image'."},
+        )
     if model is None:
         raise HTTPException(status_code=503, detail={"error": load_error or "Model unavailable"})
     if file.content_type not in {"image/jpeg", "image/png", "image/webp"}:
@@ -72,7 +88,9 @@ async def predict(file: UploadFile = File(...)) -> dict[str, Any]:
         image = Image.open(__import__("io").BytesIO(raw)).convert("RGB").resize((224, 224))
     except (UnidentifiedImageError, OSError):
         raise HTTPException(status_code=400, detail="The uploaded file is not a readable image")
-    tensor = np.asarray(image, dtype=np.float32)[None, ...] / 255.0
+    # The selected EfficientNet checkpoint includes its own rescaling layer.
+    # Its reference inference pipeline feeds RGB pixels in the 0..255 range.
+    tensor = np.asarray(image, dtype=np.float32)[None, ...]
     try:
         predictions = np.asarray(model.predict(tensor, verbose=0))[0]
         if len(predictions) != len(labels):
