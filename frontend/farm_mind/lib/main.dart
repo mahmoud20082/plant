@@ -15,6 +15,10 @@ Future<void> main() async {
   try {
     AppState.instance.languageCode =
         await preferences.getString('farmmind_language') ?? 'en';
+    AppState.instance.alertsEnabled =
+        await preferences.getBool('farmmind_alerts') ?? true;
+    AppState.instance.measurementSystem =
+        await preferences.getString('farmmind_units') ?? 'Metric';
   } catch (_) {}
   runApp(const FarmMindApp());
 }
@@ -23,16 +27,18 @@ const green = Color(0xFF237A48);
 const ink = Color(0xFF20312A);
 const muted = Color(0xFF77827B);
 const canvas = Color(0xFFF4F6F1);
-const apiBase = String.fromEnvironment(
-  'API_BASE_URL',
-  defaultValue: 'http://localhost:8080',
-);
+const apiBaseOverride = String.fromEnvironment('API_BASE_URL');
+String get apiBase => apiBaseOverride.isNotEmpty
+    ? apiBaseOverride
+    : !kIsWeb && defaultTargetPlatform == TargetPlatform.android
+    ? 'http://10.0.2.2:8080'
+    : 'http://127.0.0.1:8080';
 const aiServiceOverride = String.fromEnvironment('AI_SERVICE_URL');
 String get aiServiceBase => aiServiceOverride.isNotEmpty
     ? aiServiceOverride
     : !kIsWeb && defaultTargetPlatform == TargetPlatform.android
     ? 'http://10.0.2.2:8000'
-    : 'http://localhost:8000';
+    : 'http://127.0.0.1:8000';
 const chartGreen = Color(0xFF23814E);
 const chartAmber = Color(0xFFD9A441);
 const chartRed = Color(0xFFD9745F);
@@ -71,7 +77,7 @@ class FarmMindApp extends StatelessWidget {
             foregroundColor: Colors.white,
             minimumSize: const Size(48, 50),
             shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
+              borderRadius: BorderRadius.circular(10),
             ),
             textStyle: const TextStyle(fontWeight: FontWeight.w700),
           ),
@@ -96,9 +102,10 @@ class FarmMindApp extends StatelessWidget {
           ),
         ),
         appBarTheme: const AppBarTheme(
-          backgroundColor: canvas,
+          backgroundColor: Colors.white,
           foregroundColor: ink,
           elevation: 0,
+          shape: Border(bottom: BorderSide(color: Color(0xFFE8EDE8))),
         ),
       ),
       home: const LoginScreen(),
@@ -147,16 +154,36 @@ class Text extends StatelessWidget {
 }
 
 class Farm {
-  Farm(this.name, this.location, this.area, {this.crops = 0, this.id});
+  Farm(
+    this.name,
+    this.location,
+    this.area, {
+    this.crops = 0,
+    this.id,
+    this.soilType = 'Unknown',
+    this.latitude,
+    this.longitude,
+  });
   String name, location;
+  String soilType;
+  double? latitude, longitude;
   double area;
   int crops;
   int? id;
 }
 
 class Crop {
-  Crop(this.name, this.farm, this.date, this.moisture, this.status, {this.id});
+  Crop(
+    this.name,
+    this.farm,
+    this.date,
+    this.moisture,
+    this.status, {
+    this.id,
+    this.growthStage = 'Seedling',
+  });
   String name, farm, date, status;
+  String growthStage;
   int moisture;
   int? id;
 }
@@ -172,11 +199,70 @@ class AppState extends ChangeNotifier {
   AppState._();
   String farmer = 'Farmer';
   String languageCode = 'en';
+  bool alertsEnabled = true;
+  String measurementSystem = 'Metric';
   String? token;
   final farms = <Farm>[];
   final crops = <Crop>[];
   final history = <String>[];
   final soilReadings = <SoilReading>[];
+  Map<String, double>? get primaryFarmCoordinates {
+    for (final farm in farms) {
+      if (farm.latitude != null && farm.longitude != null) {
+        return {'latitude': farm.latitude!, 'longitude': farm.longitude!};
+      }
+    }
+    return null;
+  }
+
+  void clearSession() {
+    token = null;
+    farmer = 'Farmer';
+    farms.clear();
+    crops.clear();
+    history.clear();
+    soilReadings.clear();
+    notifyListeners();
+  }
+
+  String weatherUri() {
+    final farm = farms.isEmpty ? null : farms.first;
+    final coordinates = primaryFarmCoordinates;
+    final uri = Uri.parse('$apiBase/api/weather');
+    if (coordinates != null) {
+      return uri
+          .replace(
+            queryParameters: {
+              'latitude': '${coordinates['latitude']}',
+              'longitude': '${coordinates['longitude']}',
+            },
+          )
+          .toString();
+    }
+    if (farm != null && farm.location.trim().isNotEmpty) {
+      return uri
+          .replace(queryParameters: {'location': farm.location})
+          .toString();
+    }
+    return uri.toString();
+  }
+
+  Future<void> setAlerts(bool value) async {
+    alertsEnabled = value;
+    notifyListeners();
+    try {
+      await SharedPreferencesAsync().setBool('farmmind_alerts', value);
+    } catch (_) {}
+  }
+
+  Future<void> setMeasurementSystem(String value) async {
+    measurementSystem = value;
+    notifyListeners();
+    try {
+      await SharedPreferencesAsync().setString('farmmind_units', value);
+    } catch (_) {}
+  }
+
   Future<void> setLanguage(String value) async {
     if (value != 'en' && value != 'ar') return;
     if (languageCode == value) return;
@@ -195,11 +281,13 @@ class AppState extends ChangeNotifier {
     if (token == null) return;
     final fr = await http
         .get(Uri.parse('$apiBase/api/farms'), headers: headers)
-        .timeout(const Duration(seconds: 5));
+        .timeout(const Duration(seconds: 10));
     final cr = await http
         .get(Uri.parse('$apiBase/api/crops'), headers: headers)
-        .timeout(const Duration(seconds: 5));
-    if (fr.statusCode != 200 || cr.statusCode != 200) return;
+        .timeout(const Duration(seconds: 10));
+    if (fr.statusCode != 200 || cr.statusCode != 200) {
+      throw Exception('Could not sync your farms and crops.');
+    }
     farms
       ..clear()
       ..addAll(
@@ -209,6 +297,9 @@ class AppState extends ChangeNotifier {
             x['location'],
             (x['area'] as num).toDouble(),
             id: x['id'],
+            soilType: x['soilType'] ?? 'Unknown',
+            latitude: (x['latitude'] as num?)?.toDouble(),
+            longitude: (x['longitude'] as num?)?.toDouble(),
           ),
         ),
       );
@@ -220,15 +311,18 @@ class AppState extends ChangeNotifier {
             x['cropType'],
             x['farmName'],
             x['plantingDate'],
-            0,
+            -1,
             x['status'],
             id: x['id'],
+            growthStage: x['growthStage'] ?? 'Seedling',
           ),
         ),
       );
     soilReadings.clear();
+    history.clear();
     for (final c in crops) {
       if (c.id == null) continue;
+      c.moisture = -1;
       try {
         final sm = await http.get(
           Uri.parse('$apiBase/api/soil-measurements/${c.id}'),
@@ -236,6 +330,7 @@ class AppState extends ChangeNotifier {
         );
         if (sm.statusCode == 200) {
           final readings = jsonDecode(sm.body) as List;
+          c.moisture = -1;
           if (readings.isNotEmpty) {
             c.moisture = readings.first['moisturePercentage'];
             for (final reading in readings) {
@@ -265,13 +360,22 @@ class AppState extends ChangeNotifier {
           headers: headers,
         );
         if (irrigations.statusCode == 200) {
-          for (final x in jsonDecode(irrigations.body) as List) {
+          final watering = jsonDecode(irrigations.body) as List;
+          for (final x in watering) {
             history.add(
               'Irrigation recorded · ${c.name} · ${x['waterAmount']} L',
             );
           }
+          if (watering.isNotEmpty) {
+            final mostRecent = watering.first['irrigationDate'];
+            if (mostRecent != null) {
+              history.add('Last irrigation · ${c.name} · $mostRecent');
+            }
+          }
         }
-      } catch (_) {}
+      } catch (_) {
+        c.moisture = -1;
+      }
     }
     for (final f in farms) {
       f.crops = crops.where((c) => c.farm == f.name).length;
@@ -289,6 +393,9 @@ class AppState extends ChangeNotifier {
             'name': f.name,
             'location': f.location,
             'area': f.area,
+            'soilType': f.soilType,
+            'latitude': f.latitude,
+            'longitude': f.longitude,
           }),
         );
         if (r.statusCode == 201) f.id = jsonDecode(r.body)['id'];
@@ -308,6 +415,9 @@ class AppState extends ChangeNotifier {
             'name': f.name,
             'location': f.location,
             'area': f.area,
+            'soilType': f.soilType,
+            'latitude': f.latitude,
+            'longitude': f.longitude,
           }),
         );
       } catch (_) {}
@@ -330,17 +440,21 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> recordSoil(Crop c, int moisture) async {
-    c.moisture = moisture;
-    soilReadings.add(SoilReading(DateTime.now(), moisture));
-    if (token != null && c.id != null) {
-      try {
-        await http.post(
+    if (token == null || c.id == null) {
+      throw Exception('Sign in to save a soil reading.');
+    }
+    final response = await http
+        .post(
           Uri.parse('$apiBase/api/soil-measurements'),
           headers: headers,
           body: jsonEncode({'cropId': c.id, 'moisturePercentage': moisture}),
-        );
-      } catch (_) {}
+        )
+        .timeout(const Duration(seconds: 10));
+    if (response.statusCode != 201) {
+      throw Exception('The soil reading could not be saved.');
     }
+    c.moisture = moisture;
+    soilReadings.add(SoilReading(DateTime.now(), moisture));
     history.insert(0, 'Soil moisture updated · ${c.name} · Today');
     notifyListeners();
   }
@@ -376,13 +490,13 @@ class AppState extends ChangeNotifier {
             'plantingDate':
                 DateTime.tryParse(c.date)?.toIso8601String().substring(0, 10) ??
                 DateTime.now().toIso8601String().substring(0, 10),
-            'growthStage': 'Seedling',
+            'growthStage': c.growthStage,
             'status': c.status,
           }),
         );
       } catch (_) {}
     }
-    if (token != null && c.id != null) {
+    if (token != null && c.id != null && c.moisture >= 0) {
       try {
         await http.post(
           Uri.parse('$apiBase/api/soil-measurements'),
@@ -406,20 +520,22 @@ class AppState extends ChangeNotifier {
             'farmId': farm!.id,
             'cropType': c.name,
             'plantingDate': DateTime.now().toIso8601String().substring(0, 10),
-            'growthStage': 'Seedling',
+            'growthStage': c.growthStage,
             'status': c.status,
           }),
         );
         if (r.statusCode == 201) {
           c.id = jsonDecode(r.body)['id'];
-          await http.post(
-            Uri.parse('$apiBase/api/soil-measurements'),
-            headers: headers,
-            body: jsonEncode({
-              'cropId': c.id,
-              'moisturePercentage': c.moisture,
-            }),
-          );
+          if (c.moisture >= 0) {
+            await http.post(
+              Uri.parse('$apiBase/api/soil-measurements'),
+              headers: headers,
+              body: jsonEncode({
+                'cropId': c.id,
+                'moisturePercentage': c.moisture,
+              }),
+            );
+          }
         }
       } catch (_) {}
     }
@@ -430,19 +546,25 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> recordIrrigation(Crop c, double amount) async {
-    if (token != null && c.id != null) {
-      try {
-        await http.post(
+    if (token == null || c.id == null) {
+      throw Exception('Sign in to save an irrigation record.');
+    }
+    final response = await http
+        .post(
           Uri.parse('$apiBase/api/irrigation'),
           headers: headers,
           body: jsonEncode({
             'cropId': c.id,
             'waterAmount': amount,
-            'soilMoisture': c.moisture,
-            'notes': 'Recorded in FarmMind',
+            'soilMoisture': c.moisture < 0 ? null : c.moisture,
+            'notes': c.moisture < 0
+                ? 'Irrigation recorded without a soil sensor reading.'
+                : 'Irrigation recorded with a manually entered soil reading.',
           }),
-        );
-      } catch (_) {}
+        )
+        .timeout(const Duration(seconds: 10));
+    if (response.statusCode != 201) {
+      throw Exception('The irrigation record could not be saved.');
     }
     addEvent('Irrigation recorded · ${c.name} · Today');
   }
@@ -464,7 +586,7 @@ class _LoginScreenState extends State<LoginScreen> {
   bool loading = false;
   Future<void> login() async {
     setState(() => loading = true);
-    var offline = false;
+    AppState.instance.clearSession();
     try {
       final r = await http
           .post(
@@ -472,8 +594,9 @@ class _LoginScreenState extends State<LoginScreen> {
             headers: {'Content-Type': 'application/json'},
             body: jsonEncode({'email': email.text, 'password': pass.text}),
           )
-          .timeout(const Duration(seconds: 5));
+          .timeout(const Duration(seconds: 10));
       if (r.statusCode >= 400) {
+        AppState.instance.clearSession();
         if (mounted) {
           setState(() => loading = false);
           ScaffoldMessenger.of(context).showSnackBar(
@@ -493,26 +616,23 @@ class _LoginScreenState extends State<LoginScreen> {
       AppState.instance.farmer = data['user']['fullName'];
       await AppState.instance.loadFromApi();
     } catch (_) {
-      offline = true;
-      AppState.instance.token = null;
-      AppState.instance.farmer = email.text.isEmpty
-          ? 'Farmer'
-          : email.text.split('@').first;
+      AppState.instance.clearSession();
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('The server could not sign you in. Try again.'),
+          ),
+        );
+      }
     }
     if (!mounted) return;
     setState(() => loading = false);
-    if (offline)
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Backend unavailable. Opened local preview; data will not sync.',
-          ),
-        ),
+    if (AppState.instance.token != null) {
+      Navigator.pushReplacement(
+        context,
+        MaterialPageRoute(builder: (_) => const MainShell()),
       );
-    Navigator.pushReplacement(
-      context,
-      MaterialPageRoute(builder: (_) => const MainShell()),
-    );
+    }
   }
 
   @override
@@ -621,7 +741,7 @@ class _LoginScreenState extends State<LoginScreen> {
               const SizedBox(height: 20),
               const Center(
                 child: Text(
-                  'Offline preview is available · Connect backend for account sync',
+                  'Connect to the FarmMind server to sign in and sync your farm data.',
                   style: TextStyle(color: muted, fontSize: 12),
                   textAlign: TextAlign.center,
                 ),
@@ -659,11 +779,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
             }),
           )
           .timeout(const Duration(seconds: 6));
-      if (r.statusCode >= 400)
+      if (r.statusCode >= 400) {
         throw Exception(
           (jsonDecode(r.body)['error'] ?? 'Could not create account')
               .toString(),
         );
+      }
       final data = jsonDecode(r.body);
       AppState.instance.token = data['token'];
       AppState.instance.farmer = data['user']['fullName'];
@@ -675,10 +796,12 @@ class _RegisterScreenState extends State<RegisterScreen> {
         (_) => false,
       );
     } catch (e) {
-      if (mounted)
+      AppState.instance.clearSession();
+      if (mounted) {
         ScaffoldMessenger.of(
           context,
         ).showSnackBar(SnackBar(content: Text('Registration failed: $e')));
+      }
     }
     if (mounted) setState(() => busy = false);
   }
@@ -812,6 +935,213 @@ class _MainShellState extends State<MainShell> {
     }
   }
 
+  Future<void> _openSearch(BuildContext context) async {
+    var query = '';
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (context, setDialogState) {
+          final term = query.trim().toLowerCase();
+          final state = AppState.instance;
+          final farms = state.farms
+              .where(
+                (farm) => '${farm.name} ${farm.location}'
+                    .toLowerCase()
+                    .contains(term),
+              )
+              .toList();
+          final crops = state.crops
+              .where(
+                (crop) =>
+                    '${crop.name} ${crop.farm}'.toLowerCase().contains(term),
+              )
+              .toList();
+          return AlertDialog(
+            title: const Text('Search farms and crops'),
+            content: SizedBox(
+              width: 440,
+              height: 360,
+              child: Column(
+                children: [
+                  TextField(
+                    autofocus: true,
+                    onChanged: (value) => setDialogState(() => query = value),
+                    decoration: inputDecoration(
+                      Icons.search_rounded,
+                    ).copyWith(hintText: 'Search farms and crops'),
+                  ),
+                  const SizedBox(height: 10),
+                  Expanded(
+                    child: term.isEmpty
+                        ? const Center(child: Text('Type a farm or crop name'))
+                        : ListView(
+                            children: [
+                              ...farms.map(
+                                (farm) => ListTile(
+                                  leading: const Icon(
+                                    Icons.landscape_outlined,
+                                    color: green,
+                                  ),
+                                  title: Text(farm.name),
+                                  subtitle: Text(farm.location),
+                                  onTap: () {
+                                    Navigator.pop(dialogContext);
+                                    setState(() => tab = 1);
+                                  },
+                                ),
+                              ),
+                              ...crops.map(
+                                (crop) => ListTile(
+                                  leading: const Icon(
+                                    Icons.spa_outlined,
+                                    color: green,
+                                  ),
+                                  title: Text(crop.name),
+                                  subtitle: Text(crop.farm),
+                                  onTap: () {
+                                    Navigator.pop(dialogContext);
+                                    setState(() => tab = 2);
+                                  },
+                                ),
+                              ),
+                              if (farms.isEmpty && crops.isEmpty)
+                                const Padding(
+                                  padding: EdgeInsets.all(12),
+                                  child: Text('No matching farms or crops'),
+                                ),
+                            ],
+                          ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Widget _topBar(BuildContext context) {
+    final state = AppState.instance;
+    final arabic = state.languageCode == 'ar';
+    return Container(
+      height: 58,
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        border: Border(bottom: BorderSide(color: Color(0xFFE8EDE8))),
+      ),
+      child: Center(
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 1280),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            child: Row(
+              children: [
+                Builder(
+                  builder: (scaffoldContext) => IconButton(
+                    tooltip: translateUiText('Open menu', arabic),
+                    onPressed: () => Scaffold.of(scaffoldContext).openDrawer(),
+                    icon: const Icon(Icons.menu_rounded),
+                  ),
+                ),
+                Expanded(
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(8),
+                    onTap: () => _openSearch(context),
+                    child: Container(
+                      height: 38,
+                      padding: const EdgeInsets.symmetric(horizontal: 11),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFEDF4EE),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            Icons.search_rounded,
+                            size: 18,
+                            color: muted,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              arabic
+                                  ? 'ابحث عن مزرعة أو محصول'
+                                  : 'Search farms and crops',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: muted,
+                                fontSize: 12,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: translateUiText('Choose your language', arabic),
+                  initialValue: state.languageCode,
+                  onSelected: state.setLanguage,
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(value: 'en', child: Text('English')),
+                    PopupMenuItem(value: 'ar', child: Text('Arabic')),
+                  ],
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        const Icon(
+                          Icons.language_rounded,
+                          size: 19,
+                          color: ink,
+                        ),
+                        const SizedBox(width: 3),
+                        Text(
+                          arabic ? 'عربي' : 'EN',
+                          style: const TextStyle(
+                            fontSize: 11,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: translateUiText('Notifications', arabic),
+                  onPressed: () => setState(() => tab = 3),
+                  icon: const Icon(Icons.notifications_none_rounded),
+                ),
+                IconButton(
+                  tooltip: translateUiText('Profile', arabic),
+                  onPressed: () => setState(() => tab = 4),
+                  icon: CircleAvatar(
+                    radius: 17,
+                    backgroundColor: const Color(0xFFE3EFE6),
+                    child: Text(
+                      state.farmer.isEmpty
+                          ? 'F'
+                          : state.farmer[0].toUpperCase(),
+                      style: const TextStyle(
+                        color: green,
+                        fontWeight: FontWeight.bold,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     drawer: Drawer(
@@ -911,75 +1241,92 @@ class _MainShellState extends State<MainShell> {
       ),
     ),
     body: SafeArea(
-      child: Navigator(
-        key: ValueKey(tab),
-        onGenerateRoute: (_) =>
-            MaterialPageRoute<void>(builder: (_) => pages[tab]),
+      child: Column(
+        children: [
+          AnimatedBuilder(
+            animation: AppState.instance,
+            builder: (context, _) => _topBar(context),
+          ),
+          Expanded(
+            child: Center(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 1280),
+                child: Navigator(
+                  key: ValueKey(tab),
+                  onGenerateRoute: (_) =>
+                      MaterialPageRoute<void>(builder: (_) => pages[tab]),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     ),
-    bottomNavigationBar: SafeArea(
-      top: false,
-      child: Container(
-        margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: const Color(0xFFE8EDE6)),
-          boxShadow: const [
-            BoxShadow(
-              color: Color(0x120D2416),
-              blurRadius: 20,
-              offset: Offset(0, 6),
-            ),
-          ],
-        ),
-        clipBehavior: Clip.antiAlias,
-        child: NavigationBar(
-          height: 68,
-          elevation: 0,
-          backgroundColor: Colors.transparent,
-          selectedIndex: tab,
-          onDestinationSelected: (i) => setState(() => tab = i),
-          destinations: [
-            NavigationDestination(
-              icon: Icon(Icons.grid_view_rounded),
-              label: translateUiText(
-                'Home',
-                AppState.instance.languageCode == 'ar',
+    bottomNavigationBar: MediaQuery.sizeOf(context).width > 700
+        ? null
+        : SafeArea(
+            top: false,
+            child: Container(
+              margin: const EdgeInsets.fromLTRB(12, 0, 12, 10),
+              decoration: BoxDecoration(
+                color: Colors.white,
+                borderRadius: BorderRadius.circular(24),
+                border: Border.all(color: const Color(0xFFE8EDE6)),
+                boxShadow: const [
+                  BoxShadow(
+                    color: Color(0x120D2416),
+                    blurRadius: 20,
+                    offset: Offset(0, 6),
+                  ),
+                ],
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: NavigationBar(
+                height: 68,
+                elevation: 0,
+                backgroundColor: Colors.transparent,
+                selectedIndex: tab,
+                onDestinationSelected: (i) => setState(() => tab = i),
+                destinations: [
+                  NavigationDestination(
+                    icon: Icon(Icons.grid_view_rounded),
+                    label: translateUiText(
+                      'Home',
+                      AppState.instance.languageCode == 'ar',
+                    ),
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.landscape_outlined),
+                    label: translateUiText(
+                      'Farms',
+                      AppState.instance.languageCode == 'ar',
+                    ),
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.spa_outlined),
+                    label: translateUiText(
+                      'Crops',
+                      AppState.instance.languageCode == 'ar',
+                    ),
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.timeline_rounded),
+                    label: translateUiText(
+                      'History',
+                      AppState.instance.languageCode == 'ar',
+                    ),
+                  ),
+                  NavigationDestination(
+                    icon: Icon(Icons.person_outline_rounded),
+                    label: translateUiText(
+                      'Profile',
+                      AppState.instance.languageCode == 'ar',
+                    ),
+                  ),
+                ],
               ),
             ),
-            NavigationDestination(
-              icon: Icon(Icons.landscape_outlined),
-              label: translateUiText(
-                'Farms',
-                AppState.instance.languageCode == 'ar',
-              ),
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.spa_outlined),
-              label: translateUiText(
-                'Crops',
-                AppState.instance.languageCode == 'ar',
-              ),
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.timeline_rounded),
-              label: translateUiText(
-                'History',
-                AppState.instance.languageCode == 'ar',
-              ),
-            ),
-            NavigationDestination(
-              icon: Icon(Icons.person_outline_rounded),
-              label: translateUiText(
-                'Profile',
-                AppState.instance.languageCode == 'ar',
-              ),
-            ),
-          ],
-        ),
-      ),
-    ),
+          ),
   );
 
   Widget _drawerHeading(String title) => Padding(
@@ -1033,39 +1380,15 @@ class DashboardScreen extends StatelessWidget {
     builder: (context, _) {
       final s = AppState.instance;
       return ListView(
-        padding: const EdgeInsets.fromLTRB(20, 18, 20, 100),
+        padding: EdgeInsets.fromLTRB(
+          20,
+          18,
+          20,
+          MediaQuery.sizeOf(context).width > 700 ? 24 : 100,
+        ),
         children: [
-          Row(
-            children: [
-              Builder(
-                builder: (context) => IconButton(
-                  tooltip: translateUiText('Open menu', s.languageCode == 'ar'),
-                  onPressed: () => Scaffold.of(context).openDrawer(),
-                  icon: const Icon(Icons.menu_rounded),
-                ),
-              ),
-              const BrandMark(small: true),
-              const Spacer(),
-              IconButton(
-                tooltip: 'Open profile',
-                onPressed: () => Navigator.push(
-                  context,
-                  MaterialPageRoute(builder: (_) => const ProfileScreen()),
-                ),
-                icon: CircleAvatar(
-                  backgroundColor: const Color(0xFFE3EFE6),
-                  child: Text(
-                    s.farmer.isNotEmpty ? s.farmer[0] : 'F',
-                    style: const TextStyle(
-                      color: green,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 26),
+          const PageTitle('Overview', 'Your fields, at a glance'),
+          const SizedBox(height: 16),
           DashboardHero(
             farmer: s.farmer,
             onOpenCrops: () => Navigator.push(
@@ -1076,7 +1399,7 @@ class DashboardScreen extends StatelessWidget {
           const SizedBox(height: 16),
           LayoutBuilder(
             builder: (context, constraints) {
-              final wide = constraints.maxWidth > 520;
+              final wide = constraints.maxWidth > 960;
               final totalArea = s.farms.fold<double>(
                 0,
                 (sum, farm) => sum + farm.area,
@@ -1156,7 +1479,7 @@ class DashboardScreen extends StatelessWidget {
           const SizedBox(height: 24),
           LayoutBuilder(
             builder: (context, constraints) {
-              final wide = constraints.maxWidth > 760;
+              final wide = constraints.maxWidth > 980;
               final chartWidth = wide
                   ? (constraints.maxWidth - 16) * .64
                   : constraints.maxWidth;
@@ -1195,7 +1518,7 @@ class DashboardScreen extends StatelessWidget {
           const SizedBox(height: 16),
           LayoutBuilder(
             builder: (context, constraints) {
-              final wide = constraints.maxWidth > 760;
+              final wide = constraints.maxWidth > 980;
               final firstWidth = wide
                   ? (constraints.maxWidth - 16) * .56
                   : constraints.maxWidth;
@@ -1456,7 +1779,7 @@ class DashboardHero extends StatelessWidget {
   Widget build(BuildContext context) => ClipRRect(
     borderRadius: BorderRadius.circular(15),
     child: SizedBox(
-      height: 204,
+      height: MediaQuery.sizeOf(context).width > 700 ? 236 : 204,
       child: Stack(
         fit: StackFit.expand,
         children: [
@@ -1642,8 +1965,9 @@ class _CropHealthTrendChartState extends State<_CropHealthTrendChart> {
                 final index = ((dx - left) / plotWidth * (months.length - 1))
                     .round()
                     .clamp(0, months.length - 1);
-                if (index != selectedMonth)
+                if (index != selectedMonth) {
                   setState(() => selectedMonth = index);
+                }
               }
 
               return GestureDetector(
@@ -2364,8 +2688,9 @@ class _WeeklySoilMoisturePainter extends CustomPainter {
     if (selected == null ||
         selected < 0 ||
         selected >= readings.length ||
-        readings[selected] == null)
+        readings[selected] == null) {
       return;
+    }
     final point = _pointFor(selected, readings[selected]!, chart);
     final cursorPaint = Paint()
       ..color = const Color(0xFFC9D0CB)
@@ -2485,21 +2810,142 @@ class IrrigationPlannerPage extends StatelessWidget {
     appBar: AppBar(title: const Text('Irrigation planner')),
     body: AnimatedBuilder(
       animation: AppState.instance,
-      builder: (context, _) => ListView(
-        padding: const EdgeInsets.all(20),
-        children: [
-          const PageTitle(
-            'Irrigation planner',
-            'Use soil readings to plan your next watering.',
-          ),
-          const SizedBox(height: 18),
-          if (AppState.instance.crops.isEmpty)
-            const _DashboardEmpty(
-              message: 'Add a crop to receive irrigation guidance.',
+      builder: (context, _) {
+        final crops = AppState.instance.crops;
+        final readings = crops.where((c) => c.moisture >= 0).toList();
+        final average = readings.isEmpty
+            ? 0
+            : (readings.map((c) => c.moisture).reduce((a, b) => a + b) /
+                      readings.length)
+                  .round();
+        final low = crops
+            .where((c) => c.moisture >= 0 && c.moisture < 35)
+            .length;
+        final healthy = crops
+            .where((c) => c.status.toLowerCase() == 'healthy')
+            .length;
+        return ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            const PageTitle('Irrigation planner', 'Make every watering count'),
+            const SizedBox(height: 20),
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final columns = constraints.maxWidth > 900
+                    ? 4
+                    : constraints.maxWidth > 560
+                    ? 2
+                    : 2;
+                final cards = [
+                  MetricCard(
+                    title: 'Average soil moisture',
+                    value: readings.isEmpty ? '--' : '$average%',
+                    note: 'Across measured crops',
+                    icon: Icons.water_drop_outlined,
+                    color: const Color(0xFF2D9CB2),
+                  ),
+                  MetricCard(
+                    title: 'Below target',
+                    value: '$low',
+                    note: 'Crops to check today',
+                    icon: Icons.warning_amber_rounded,
+                    color: chartAmber,
+                  ),
+                  MetricCard(
+                    title: 'Crops monitored',
+                    value: '${crops.length}',
+                    note: 'Across your farms',
+                    icon: Icons.spa_outlined,
+                    color: green,
+                  ),
+                  MetricCard(
+                    title: 'Healthy crops',
+                    value: '$healthy',
+                    note: 'Current crop status',
+                    icon: Icons.eco_outlined,
+                    color: chartGreen,
+                  ),
+                ];
+                return GridView.count(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  crossAxisCount: columns,
+                  crossAxisSpacing: 12,
+                  mainAxisSpacing: 12,
+                  childAspectRatio: constraints.maxWidth < 560 ? 1.55 : 1.8,
+                  children: cards,
+                );
+              },
             ),
-          ...AppState.instance.crops.map((crop) => IrrigationCard(crop: crop)),
-        ],
-      ),
+            const SizedBox(height: 18),
+            SoilMoisturePanel(
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const HistoryScreen()),
+              ),
+            ),
+            const SizedBox(height: 14),
+            CardShell(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Container(
+                    width: 42,
+                    height: 42,
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFE8F4EA),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                    child: const Icon(Icons.auto_awesome_rounded, color: green),
+                  ),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Today’s recommendation',
+                          style: TextStyle(
+                            color: ink,
+                            fontWeight: FontWeight.w800,
+                            fontSize: 16,
+                          ),
+                        ),
+                        SizedBox(height: 5),
+                        Text(
+                          'Use the latest soil reading and local weather before scheduling irrigation. Update a crop reading below to get crop-specific guidance.',
+                          style: TextStyle(color: muted, height: 1.45),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 18),
+            const SectionHeading(
+              'Crop irrigation',
+              detail: 'Recommendations based on soil readings and crop needs',
+            ),
+            const SizedBox(height: 10),
+            if (crops.isEmpty)
+              const _DashboardEmpty(
+                message:
+                    'Add a crop and record soil moisture to receive irrigation guidance.',
+              ),
+            ...crops.map((crop) => IrrigationCard(crop: crop)),
+            const SizedBox(height: 18),
+            const SectionHeading(
+              'Recent activity',
+              detail: 'Your latest crop care updates',
+            ),
+            const SizedBox(height: 8),
+            ...AppState.instance.history
+                .take(4)
+                .map((item) => ActivityTile(text: item)),
+          ],
+        );
+      },
     ),
   );
 }
@@ -2507,7 +2953,7 @@ class IrrigationPlannerPage extends StatelessWidget {
 class _WeatherCardState extends State<WeatherCard> {
   Future<Map<String, dynamic>> weather() async {
     final r = await http
-        .get(Uri.parse('$apiBase/api/weather'))
+        .get(Uri.parse(AppState.instance.weatherUri()))
         .timeout(const Duration(seconds: 5));
     if (r.statusCode != 200) throw Exception('Weather unavailable');
     return jsonDecode(r.body);
@@ -2520,15 +2966,15 @@ class _WeatherCardState extends State<WeatherCard> {
       final data = s.data;
       return Material(
         color: Colors.white,
-        borderRadius: BorderRadius.circular(18),
+        borderRadius: BorderRadius.circular(12),
         child: InkWell(
           onTap: widget.onTap,
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(12),
           child: Container(
             padding: const EdgeInsets.all(16),
             decoration: BoxDecoration(
               color: Colors.white,
-              borderRadius: BorderRadius.circular(18),
+              borderRadius: BorderRadius.circular(12),
               border: Border.all(color: const Color(0xFFE9EEE7)),
               boxShadow: const [
                 BoxShadow(
@@ -2629,65 +3075,270 @@ class _WeatherCardState extends State<WeatherCard> {
   );
 }
 
-class WeatherScreen extends StatelessWidget {
+class WeatherScreen extends StatefulWidget {
   const WeatherScreen({super.key});
+  @override
+  State<WeatherScreen> createState() => _WeatherScreenState();
+}
+
+class _WeatherScreenState extends State<WeatherScreen> {
+  late Future<Map<String, dynamic>> request;
+  Future<Map<String, dynamic>> loadWeather() async {
+    final r = await http
+        .get(Uri.parse(AppState.instance.weatherUri()))
+        .timeout(const Duration(seconds: 8));
+    if (r.statusCode != 200) throw Exception('Weather service unavailable');
+    return jsonDecode(r.body) as Map<String, dynamic>;
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    request = loadWeather();
+  }
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: Text(
-        translateUiText('Weather', AppState.instance.languageCode == 'ar'),
-      ),
-    ),
-    body: ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        const PageTitle('Weather', 'Local conditions for your farm'),
-        const SizedBox(height: 16),
-        const WeatherCard(),
-        const SizedBox(height: 14),
-        CardShell(
-          child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              const Icon(Icons.tips_and_updates_outlined, color: green),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: const [
-                    Text(
-                      'Plan around local conditions',
-                      style: TextStyle(color: ink, fontWeight: FontWeight.w700),
+    appBar: AppBar(title: const Text('Weather')),
+    body: FutureBuilder<Map<String, dynamic>>(
+      future: request,
+      builder: (context, snapshot) {
+        final data = snapshot.data;
+        final days = (data?['forecast'] as List? ?? const [])
+            .whereType<Map>()
+            .toList();
+        return ListView(
+          padding: const EdgeInsets.all(24),
+          children: [
+            const PageTitle('Weather', 'Local conditions for your farm'),
+            const SizedBox(height: 18),
+            if (snapshot.hasError)
+              CardShell(
+                child: Row(
+                  children: [
+                    const Icon(Icons.cloud_off_outlined, color: chartAmber),
+                    const SizedBox(width: 10),
+                    const Expanded(
+                      child: Text(
+                        'Could not load local weather. Check that the API is running, then refresh.',
+                        style: TextStyle(color: muted),
+                      ),
                     ),
-                    SizedBox(height: 5),
-                    Text(
-                      'Use the forecast together with your soil moisture readings before watering.',
-                      style: TextStyle(color: muted, height: 1.4),
+                    TextButton(
+                      onPressed: () => setState(() => request = loadWeather()),
+                      child: const Text('Retry'),
                     ),
                   ],
                 ),
               ),
-            ],
-          ),
-        ),
-        const SizedBox(height: 12),
-        OutlinedButton.icon(
-          onPressed: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const IrrigationPlannerPage()),
-          ),
-          icon: const Icon(Icons.water_drop_outlined),
-          label: Text(
-            translateUiText(
-              'Open irrigation planner',
-              AppState.instance.languageCode == 'ar',
+            if (data != null)
+              CardShell(
+                child: Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(6),
+                  decoration: BoxDecoration(
+                    color: green,
+                    borderRadius: BorderRadius.circular(16),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        data['location']?.toString() ?? 'Farm location',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 13,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.wb_sunny_rounded,
+                            color: Color(0xFFFFD36A),
+                            size: 46,
+                          ),
+                          const SizedBox(width: 12),
+                          Text(
+                            '${data['temperature'] ?? '--'}°',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 42,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          const SizedBox(width: 12),
+                          Expanded(
+                            child: Text(
+                              data['condition']?.toString() ??
+                                  'Current conditions',
+                              style: const TextStyle(
+                                color: Colors.white,
+                                fontSize: 17,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 16),
+                      Row(
+                        children: [
+                          _weatherStat(
+                            'Humidity',
+                            '${data['humidity'] ?? '--'}%',
+                            Icons.water_drop_outlined,
+                          ),
+                          _weatherStat(
+                            'Rain chance',
+                            '${data['rainProbability'] ?? '--'}%',
+                            Icons.umbrella_outlined,
+                          ),
+                          _weatherStat(
+                            'Wind',
+                            '${data['windSpeed'] ?? '--'} km/h',
+                            Icons.air_rounded,
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            const SizedBox(height: 16),
+            const SectionHeading(
+              '5-day forecast',
+              detail: 'Plan field work around upcoming weather',
             ),
-          ),
-        ),
-      ],
+            const SizedBox(height: 8),
+            if (snapshot.connectionState == ConnectionState.waiting)
+              const CardShell(
+                child: Center(
+                  child: Padding(
+                    padding: EdgeInsets.all(18),
+                    child: CircularProgressIndicator(),
+                  ),
+                ),
+              ),
+            if (days.isNotEmpty)
+              CardShell(
+                child: Column(
+                  children: [
+                    for (var i = 0; i < days.length; i++) ...[
+                      if (i > 0) const Divider(height: 1),
+                      ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          _weatherIcon(days[i]['condition']?.toString() ?? ''),
+                          color: green,
+                        ),
+                        title: Text(
+                          _forecastDay(days[i], i),
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
+                        subtitle: Text(
+                          'Rain ${days[i]['rainProbability'] ?? 0}%',
+                        ),
+                        trailing: Text(
+                          '${days[i]['high'] ?? '--'}°  /  ${days[i]['low'] ?? '--'}°',
+                          style: const TextStyle(
+                            color: ink,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+            const SizedBox(height: 14),
+            CardShell(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Icon(Icons.tips_and_updates_outlined, color: green),
+                  const SizedBox(width: 12),
+                  const Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          'Plan around local conditions',
+                          style: TextStyle(
+                            color: ink,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        SizedBox(height: 5),
+                        Text(
+                          'Check soil moisture and expected rain before watering. Recent rain may change how much water your crops need.',
+                          style: TextStyle(color: muted, height: 1.4),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 12),
+            OutlinedButton.icon(
+              onPressed: () => Navigator.push(
+                context,
+                MaterialPageRoute(
+                  builder: (_) => const IrrigationPlannerPage(),
+                ),
+              ),
+              icon: const Icon(Icons.water_drop_outlined),
+              label: const Text('Open irrigation planner'),
+            ),
+          ],
+        );
+      },
     ),
   );
+}
+
+String _forecastDay(Map day, int index) {
+  final date = DateTime.tryParse(day['date']?.toString() ?? '');
+  if (date == null) return 'Day ${index + 1}';
+  const names = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+  return '${names[date.weekday - 1]}  ${date.month}/${date.day}';
+}
+
+Widget _weatherStat(String label, String value, IconData icon) => Expanded(
+  child: Row(
+    children: [
+      Icon(icon, color: Colors.white70, size: 17),
+      const SizedBox(width: 5),
+      Flexible(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              value,
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+                fontSize: 12,
+              ),
+            ),
+            Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: Colors.white70, fontSize: 10),
+            ),
+          ],
+        ),
+      ),
+    ],
+  ),
+);
+IconData _weatherIcon(String condition) {
+  final text = condition.toLowerCase();
+  if (text.contains('rain')) return Icons.water_drop_outlined;
+  if (text.contains('cloud')) return Icons.cloud_outlined;
+  return Icons.wb_sunny_outlined;
 }
 
 class MetricCard extends StatelessWidget {
@@ -2780,15 +3431,37 @@ class MetricCard extends StatelessWidget {
   );
 }
 
-class FarmsScreen extends StatelessWidget {
+class FarmsScreen extends StatefulWidget {
   const FarmsScreen({super.key});
+  @override
+  State<FarmsScreen> createState() => _FarmsScreenState();
+}
+
+class _FarmsScreenState extends State<FarmsScreen> {
+  final search = TextEditingController();
+  String health = 'All farms';
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: AppState.instance,
     builder: (context, _) {
       final state = AppState.instance;
+      final farms = state.farms.where((farm) {
+        final matches = '${farm.name} ${farm.location}'.toLowerCase().contains(
+          search.text.toLowerCase(),
+        );
+        final healthy = state.crops
+            .where((crop) => crop.farm == farm.name)
+            .every((crop) => crop.status.toLowerCase() == 'healthy');
+        return matches && (health == 'All farms' || healthy);
+      }).toList();
       return ListView(
-        padding: const EdgeInsets.all(20),
+        padding: const EdgeInsets.all(24),
         children: [
           PageTitle(
             'My farms',
@@ -2799,8 +3472,41 @@ class FarmsScreen extends StatelessWidget {
               MaterialPageRoute(builder: (_) => const AddFarmScreen()),
             ),
           ),
+          const SizedBox(height: 22),
+          Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              SizedBox(
+                width: 340,
+                child: TextField(
+                  controller: search,
+                  onChanged: (_) => setState(() {}),
+                  decoration: inputDecoration(
+                    Icons.search_rounded,
+                  ).copyWith(hintText: 'Search farms or location'),
+                ),
+              ),
+              SizedBox(
+                width: 180,
+                child: DropdownButtonFormField<String>(
+                  initialValue: health,
+                  decoration: inputDecoration(Icons.tune_rounded),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'All farms',
+                      child: Text('All farms'),
+                    ),
+                    DropdownMenuItem(value: 'Healthy', child: Text('Healthy')),
+                  ],
+                  onChanged: (v) => setState(() => health = v ?? 'All farms'),
+                ),
+              ),
+            ],
+          ),
           const SizedBox(height: 18),
-          if (state.farms.isEmpty)
+          if (farms.isEmpty)
             CardShell(
               child: Column(
                 children: [
@@ -2813,96 +3519,162 @@ class FarmsScreen extends StatelessWidget {
                       fit: BoxFit.cover,
                     ),
                   ),
-                  SizedBox(height: 14),
+                  const SizedBox(height: 14),
                   Text(
-                    'Make room for something green',
-                    style: TextStyle(
+                    state.farms.isEmpty
+                        ? 'Make room for something green'
+                        : 'No farms match these filters',
+                    style: const TextStyle(
                       color: ink,
                       fontWeight: FontWeight.w800,
                       fontSize: 17,
                     ),
                   ),
-                  SizedBox(height: 4),
+                  const SizedBox(height: 4),
                   Text(
-                    'Add your first farm to organize fields, crops, and care.',
+                    state.farms.isEmpty
+                        ? 'Add your first farm to organize fields, crops, and care.'
+                        : 'Try another name or filter.',
                     textAlign: TextAlign.center,
-                    style: TextStyle(color: muted),
+                    style: const TextStyle(color: muted),
                   ),
                 ],
               ),
             ),
-          ...state.farms.map(
-            (f) => CardShell(
-              child: Column(
-                children: [
-                  ClipRRect(
-                    borderRadius: BorderRadius.circular(14),
-                    child: SizedBox(
-                      height: 112,
-                      width: double.infinity,
-                      child: Image.asset(
-                        _imageForFarm(state, f),
-                        fit: BoxFit.cover,
-                      ),
-                    ),
+          if (farms.isNotEmpty)
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final columns = constraints.maxWidth > 950
+                    ? 3
+                    : constraints.maxWidth > 580
+                    ? 2
+                    : 1;
+                return GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: farms.length,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    crossAxisSpacing: 14,
+                    mainAxisSpacing: 14,
+                    mainAxisExtent: 382,
                   ),
-                  const SizedBox(height: 7),
-                  ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    leading: const Icon(
-                      Icons.landscape,
-                      color: green,
-                      size: 32,
-                    ),
-                    title: Text(
-                      f.name,
-                      style: const TextStyle(fontWeight: FontWeight.bold),
-                    ),
-                    subtitle: Text(
-                      '${f.location}  ·  ${f.area} ha  ·  ${f.crops} crops',
-                    ),
-                    trailing: PopupMenuButton<String>(
-                      onSelected: (v) async {
-                        if (v == 'edit') {
-                          await Navigator.push(
-                            context,
-                            MaterialPageRoute(
-                              builder: (_) => AddFarmScreen(farm: f),
+                  itemBuilder: (context, index) {
+                    final farm = farms[index];
+                    final crops = state.crops
+                        .where((crop) => crop.farm == farm.name)
+                        .toList();
+                    final healthy =
+                        crops.isNotEmpty &&
+                        crops.every(
+                          (crop) => crop.status.toLowerCase() == 'healthy',
+                        );
+                    return CardShell(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(12),
+                            child: Image.asset(
+                              _imageForFarm(state, farm),
+                              height: 135,
+                              width: double.infinity,
+                              fit: BoxFit.cover,
                             ),
-                          );
-                        } else if (v == 'delete') {
-                          final ok = await showDialog<bool>(
-                            context: context,
-                            builder: (ctx) => AlertDialog(
-                              title: const Text('Delete farm?'),
-                              content: Text(
-                                'Delete ${f.name} and its crops and history?',
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  farm.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: ink,
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
                               ),
-                              actions: [
-                                TextButton(
-                                  onPressed: () => Navigator.pop(ctx, false),
-                                  child: const Text('Cancel'),
+                              Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 9,
+                                  vertical: 5,
                                 ),
-                                FilledButton(
-                                  onPressed: () => Navigator.pop(ctx, true),
-                                  child: const Text('Delete'),
+                                decoration: BoxDecoration(
+                                  color: healthy
+                                      ? const Color(0xFFE8F4EA)
+                                      : const Color(0xFFFFF1E8),
+                                  borderRadius: BorderRadius.circular(20),
                                 ),
-                              ],
+                                child: Text(
+                                  healthy ? 'Healthy' : 'Attention',
+                                  style: TextStyle(
+                                    color: healthy ? green : chartAmber,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 7),
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.location_on_outlined,
+                                size: 16,
+                                color: muted,
+                              ),
+                              const SizedBox(width: 4),
+                              Expanded(
+                                child: Text(
+                                  farm.location,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: muted,
+                                    fontSize: 12,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 5),
+                          Text(
+                            '${farm.area.toStringAsFixed(1)} ha  ·  ${crops.length} crops',
+                            style: const TextStyle(color: muted, fontSize: 12),
+                          ),
+                          const Spacer(),
+                          SizedBox(
+                            width: double.infinity,
+                            child: OutlinedButton(
+                              onPressed: () => showDialog<void>(
+                                context: context,
+                                builder: (ctx) => AlertDialog(
+                                  title: Text(farm.name),
+                                  content: Text(
+                                    '${farm.location}\n${farm.area} ha\n${crops.length} crops',
+                                  ),
+                                  actions: [
+                                    TextButton(
+                                      onPressed: () => Navigator.pop(ctx),
+                                      child: const Text('Close'),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              child: const Text('View farm'),
                             ),
-                          );
-                          if (ok == true) await state.deleteFarm(f);
-                        }
-                      },
-                      itemBuilder: (_) => const [
-                        PopupMenuItem(value: 'edit', child: Text('Edit')),
-                        PopupMenuItem(value: 'delete', child: Text('Delete')),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
             ),
-          ),
         ],
       );
     },
@@ -2921,6 +3693,10 @@ class _AddFarmScreenState extends State<AddFarmScreen> {
       l = TextEditingController(),
       a = TextEditingController();
   bool gettingLocation = false;
+  String? coordinateLocationLabel;
+  double? latitude, longitude;
+  String soilType = 'Unknown';
+  final soilTypes = const ['Unknown', 'Sandy', 'Loam', 'Silt', 'Clay'];
 
   Future<void> _useCurrentLocation() async {
     setState(() => gettingLocation = true);
@@ -2950,6 +3726,8 @@ class _AddFarmScreenState extends State<AddFarmScreen> {
       var place =
           '${position.latitude.toStringAsFixed(5)}, '
           '${position.longitude.toStringAsFixed(5)}';
+      latitude = position.latitude;
+      longitude = position.longitude;
       try {
         final response = await http
             .get(
@@ -2983,7 +3761,10 @@ class _AddFarmScreenState extends State<AddFarmScreen> {
       } catch (_) {
         // Coordinates still provide a useful location when address lookup fails.
       }
-      if (mounted) l.text = place;
+      if (mounted) {
+        l.text = place;
+        coordinateLocationLabel = place;
+      }
     } catch (error) {
       if (mounted) {
         final message = error.toString().replaceFirst('Exception: ', '');
@@ -3011,12 +3792,31 @@ class _AddFarmScreenState extends State<AddFarmScreen> {
     }
     final existing = widget.farm;
     if (existing == null) {
-      await AppState.instance.addFarm(Farm(n.text.trim(), l.text.trim(), area));
+      await AppState.instance.addFarm(
+        Farm(
+          n.text.trim(),
+          l.text.trim(),
+          area,
+          soilType: soilType,
+          latitude: coordinateLocationLabel == l.text.trim() ? latitude : null,
+          longitude: coordinateLocationLabel == l.text.trim()
+              ? longitude
+              : null,
+        ),
+      );
     } else {
       final oldName = existing.name;
+      if (coordinateLocationLabel != l.text.trim()) {
+        existing.latitude = null;
+        existing.longitude = null;
+      } else {
+        existing.latitude = latitude ?? existing.latitude;
+        existing.longitude = longitude ?? existing.longitude;
+      }
       existing.name = n.text.trim();
       existing.location = l.text.trim();
       existing.area = area;
+      existing.soilType = soilType;
       for (final crop in AppState.instance.crops.where(
         (c) => c.farm == oldName,
       )) {
@@ -3035,6 +3835,12 @@ class _AddFarmScreenState extends State<AddFarmScreen> {
       n.text = f.name;
       l.text = f.location;
       a.text = f.area.toString();
+      soilType = f.soilType;
+      latitude = f.latitude;
+      longitude = f.longitude;
+      if (f.latitude != null && f.longitude != null) {
+        coordinateLocationLabel = f.location;
+      }
     }
   }
 
@@ -3098,6 +3904,19 @@ class _AddFarmScreenState extends State<AddFarmScreen> {
           icon: Icons.square_foot,
           keyboard: TextInputType.number,
         ),
+        const SizedBox(height: 11),
+        DropdownButtonFormField<String>(
+          initialValue: soilTypes.contains(soilType) ? soilType : 'Unknown',
+          decoration: inputDecoration(
+            Icons.grass_outlined,
+          ).copyWith(labelText: 'Soil type'),
+          items: soilTypes
+              .map((type) => DropdownMenuItem(value: type, child: Text(type)))
+              .toList(),
+          onChanged: (value) {
+            if (value != null) setState(() => soilType = value);
+          },
+        ),
       ],
     ),
     bottomNavigationBar: SafeArea(
@@ -3115,50 +3934,277 @@ class _AddFarmScreenState extends State<AddFarmScreen> {
   );
 }
 
-class CropsScreen extends StatelessWidget {
+class CropsScreen extends StatefulWidget {
   const CropsScreen({super.key});
+  @override
+  State<CropsScreen> createState() => _CropsScreenState();
+}
+
+class _CropsScreenState extends State<CropsScreen> {
+  final search = TextEditingController();
+  String health = 'All crops', farm = 'All farms';
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: AppState.instance,
-    builder: (context, _) => ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        PageTitle(
-          'My crops',
-          'Monitor growth and crop health',
-          action: 'Add crop',
-          onAction: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const AddCropScreen()),
-          ),
-        ),
-        const SizedBox(height: 18),
-        if (AppState.instance.crops.isEmpty)
-          const CardShell(
-            child: Column(
-              children: [
-                CropPhoto(name: 'seedling', height: 150),
-                SizedBox(height: 14),
-                Text(
-                  'Your next great harvest starts here',
-                  style: TextStyle(
-                    color: ink,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 17,
-                  ),
-                ),
-                SizedBox(height: 4),
-                Text(
-                  'Add a crop to start tracking its health and growth.',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: muted),
-                ),
-              ],
+    builder: (context, _) {
+      final state = AppState.instance;
+      final farms = ['All farms', ...state.farms.map((f) => f.name)];
+      final crops = state.crops.where((crop) {
+        final matches = '${crop.name} ${crop.farm}'.toLowerCase().contains(
+          search.text.toLowerCase(),
+        );
+        return matches &&
+            (health == 'All crops' || crop.status.toLowerCase() == 'healthy') &&
+            (farm == 'All farms' || crop.farm == farm);
+      }).toList();
+      return ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          PageTitle(
+            'My crops',
+            'Monitor growth and crop health',
+            action: 'Add crop',
+            onAction: () => Navigator.push(
+              context,
+              MaterialPageRoute(builder: (_) => const AddCropScreen()),
             ),
           ),
-        ...AppState.instance.crops.map((c) => CropTile(crop: c, large: true)),
-      ],
-    ),
+          const SizedBox(height: 22),
+          Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            children: [
+              SizedBox(
+                width: 340,
+                child: TextField(
+                  controller: search,
+                  onChanged: (_) => setState(() {}),
+                  decoration: inputDecoration(
+                    Icons.search_rounded,
+                  ).copyWith(hintText: 'Search crops'),
+                ),
+              ),
+              SizedBox(
+                width: 180,
+                child: DropdownButtonFormField<String>(
+                  initialValue: health,
+                  decoration: inputDecoration(Icons.favorite_border_rounded),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'All crops',
+                      child: Text('All health'),
+                    ),
+                    DropdownMenuItem(value: 'Healthy', child: Text('Healthy')),
+                  ],
+                  onChanged: (v) => setState(() => health = v ?? 'All crops'),
+                ),
+              ),
+              SizedBox(
+                width: 200,
+                child: DropdownButtonFormField<String>(
+                  key: ValueKey(farms.join('|')),
+                  initialValue: farms.contains(farm) ? farm : 'All farms',
+                  decoration: inputDecoration(Icons.landscape_outlined),
+                  items: farms
+                      .map(
+                        (name) => DropdownMenuItem(
+                          value: name,
+                          child: Text(name, overflow: TextOverflow.ellipsis),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (v) => setState(() => farm = v ?? 'All farms'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 18),
+          if (crops.isEmpty)
+            CardShell(
+              child: Column(
+                children: [
+                  const CropPhoto(name: 'seedling', height: 150),
+                  const SizedBox(height: 14),
+                  Text(
+                    state.crops.isEmpty
+                        ? 'Your next great harvest starts here'
+                        : 'No crops match these filters',
+                    style: const TextStyle(
+                      color: ink,
+                      fontWeight: FontWeight.w800,
+                      fontSize: 17,
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    state.crops.isEmpty
+                        ? 'Add a crop to start tracking its health and growth.'
+                        : 'Try a different search or filter.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: muted),
+                  ),
+                ],
+              ),
+            ),
+          if (crops.isNotEmpty)
+            LayoutBuilder(
+              builder: (context, constraints) {
+                final columns = constraints.maxWidth > 950
+                    ? 3
+                    : constraints.maxWidth > 580
+                    ? 2
+                    : 1;
+                return GridView.builder(
+                  shrinkWrap: true,
+                  physics: const NeverScrollableScrollPhysics(),
+                  itemCount: crops.length,
+                  gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: columns,
+                    crossAxisSpacing: 14,
+                    mainAxisSpacing: 14,
+                    mainAxisExtent: 330,
+                  ),
+                  itemBuilder: (context, index) {
+                    final crop = crops[index];
+                    final healthy = crop.status.toLowerCase() == 'healthy';
+                    return CardShell(
+                      onTap: () => _showCropDetails(context, crop),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Stack(
+                            children: [
+                              CropPhoto(name: crop.name, height: 132),
+                              Positioned(
+                                top: 10,
+                                right: 10,
+                                child: _CropStatusBadge(healthy: healthy),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 12),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: Text(
+                                  crop.name,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: const TextStyle(
+                                    color: ink,
+                                    fontSize: 17,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ),
+                              Container(
+                                width: 36,
+                                height: 36,
+                                decoration: BoxDecoration(
+                                  color: const Color(0xFFE1F1E2),
+                                  borderRadius: BorderRadius.circular(9),
+                                ),
+                                child: const Icon(
+                                  Icons.eco_outlined,
+                                  color: ink,
+                                  size: 19,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            crop.farm,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(color: muted, fontSize: 12),
+                          ),
+                          const SizedBox(height: 14),
+                          Row(
+                            children: [
+                              Expanded(
+                                child: _CropMeta(
+                                  label: 'Growth stage',
+                                  value: crop.growthStage,
+                                ),
+                              ),
+                              const SizedBox(width: 10),
+                              Expanded(
+                                child: _CropMeta(
+                                  label: 'Planted',
+                                  value: crop.date.replaceFirst('Planted ', ''),
+                                  icon: Icons.calendar_today_outlined,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const Spacer(),
+                          Row(
+                            children: [
+                              const Icon(
+                                Icons.water_drop_outlined,
+                                size: 16,
+                                color: Color(0xFF19A9BD),
+                              ),
+                              const SizedBox(width: 6),
+                              const Expanded(child: Text('Soil moisture')),
+                              Text(
+                                crop.moisture < 0 ? '—' : '${crop.moisture}%',
+                                style: const TextStyle(
+                                  color: ink,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 8),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(10),
+                            child: LinearProgressIndicator(
+                              value: crop.moisture < 0
+                                  ? 0
+                                  : (crop.moisture / 100).clamp(0.0, 1.0),
+                              minHeight: 6,
+                              backgroundColor: const Color(0xFFE7EFE8),
+                              color: const Color(0xFF2AA9BC),
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                          SizedBox(
+                            width: double.infinity,
+                            height: 38,
+                            child: OutlinedButton(
+                              onPressed: () => _showCropDetails(context, crop),
+                              style: OutlinedButton.styleFrom(
+                                foregroundColor: ink,
+                                backgroundColor: const Color(0xFFF8FAF8),
+                                side: const BorderSide(
+                                  color: Color(0xFFDCE5DC),
+                                ),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(9),
+                                ),
+                              ),
+                              child: const Text('View details'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
+            ),
+        ],
+      );
+    },
   );
 }
 
@@ -3171,6 +4217,197 @@ class CropListPage extends StatelessWidget {
   );
 }
 
+class _CropStatusBadge extends StatelessWidget {
+  const _CropStatusBadge({required this.healthy});
+  final bool healthy;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 7),
+    decoration: BoxDecoration(
+      color: healthy ? const Color(0xFFE1F5E5) : const Color(0xFFFFE6B3),
+      borderRadius: BorderRadius.circular(22),
+      boxShadow: const [
+        BoxShadow(
+          color: Color(0x18000000),
+          blurRadius: 8,
+          offset: Offset(0, 2),
+        ),
+      ],
+    ),
+    child: Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(Icons.circle, size: 7, color: healthy ? green : chartAmber),
+        const SizedBox(width: 6),
+        Text(healthy ? 'Healthy' : 'Attention'),
+      ],
+    ),
+  );
+}
+
+class _CropMeta extends StatelessWidget {
+  const _CropMeta({required this.label, required this.value, this.icon});
+  final String label;
+  final String value;
+  final IconData? icon;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Text(label, style: const TextStyle(color: muted, fontSize: 11)),
+      const SizedBox(height: 4),
+      Row(
+        children: [
+          if (icon != null) ...[
+            Icon(icon, size: 13, color: ink),
+            const SizedBox(width: 4),
+          ],
+          Expanded(
+            child: Text(
+              value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: ink,
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    ],
+  );
+}
+
+void _showCropDetails(BuildContext context, Crop crop) {
+  final healthy = crop.status.toLowerCase() == 'healthy';
+  showDialog<void>(
+    context: context,
+    builder: (dialogContext) => Dialog(
+      insetPadding: const EdgeInsets.all(20),
+      backgroundColor: const Color(0xFFFAFCFA),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 520),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(20),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          crop.name,
+                          style: const TextStyle(
+                            color: ink,
+                            fontSize: 20,
+                            fontWeight: FontWeight.w800,
+                          ),
+                        ),
+                        Text(
+                          '${crop.farm} · ${crop.date.replaceFirst('Planted ', '')}',
+                          style: const TextStyle(color: muted, fontSize: 12),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close',
+                    onPressed: () => Navigator.pop(dialogContext),
+                    icon: const Icon(Icons.close),
+                    style: IconButton.styleFrom(
+                      side: const BorderSide(color: green),
+                      foregroundColor: green,
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 14),
+              CropPhoto(name: crop.name, height: 176),
+              const SizedBox(height: 14),
+              Row(
+                children: [
+                  Expanded(
+                    child: _CropDetailTile(
+                      label: 'Growth stage',
+                      value: crop.growthStage,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: _CropDetailTile(
+                      label: 'Soil moisture',
+                      value: crop.moisture < 0
+                          ? 'No reading'
+                          : '${crop.moisture}%',
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(13),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFEAF3EB),
+                  borderRadius: BorderRadius.circular(11),
+                ),
+                child: Row(
+                  children: [
+                    const Expanded(child: Text('Crop health')),
+                    _CropStatusBadge(healthy: healthy),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class _CropDetailTile extends StatelessWidget {
+  const _CropDetailTile({required this.label, required this.value});
+  final String label;
+  final String value;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    padding: const EdgeInsets.all(13),
+    decoration: BoxDecoration(
+      color: const Color(0xFFEAF3EB),
+      borderRadius: BorderRadius.circular(11),
+    ),
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(label, style: const TextStyle(color: muted, fontSize: 11)),
+        const SizedBox(height: 5),
+        Text(
+          value,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: const TextStyle(
+            color: ink,
+            fontWeight: FontWeight.w700,
+            fontSize: 14,
+          ),
+        ),
+      ],
+    ),
+  );
+}
+
 class AddCropScreen extends StatefulWidget {
   const AddCropScreen({super.key, this.crop, this.initialType});
   final Crop? crop;
@@ -3180,9 +4417,16 @@ class AddCropScreen extends StatefulWidget {
 }
 
 class _AddCropScreenState extends State<AddCropScreen> {
-  String type = 'Tomato', farm = '';
-  final moisture = TextEditingController(text: '45');
+  String type = 'Tomato', farm = '', growthStage = 'Seedling';
+  final moisture = TextEditingController();
   final types = ['Tomato', 'Potato', 'Corn', 'Wheat', 'Pepper'];
+  final growthStages = [
+    'Seedling',
+    'Vegetative',
+    'Flowering',
+    'Fruiting',
+    'Mature',
+  ];
   @override
   void initState() {
     super.initState();
@@ -3192,7 +4436,10 @@ class _AddCropScreenState extends State<AddCropScreen> {
     if (widget.crop != null) {
       type = widget.crop!.name;
       farm = widget.crop!.farm;
-      moisture.text = widget.crop!.moisture.toString();
+      growthStage = widget.crop!.growthStage;
+      moisture.text = widget.crop!.moisture < 0
+          ? ''
+          : widget.crop!.moisture.toString();
     }
   }
 
@@ -3272,9 +4519,27 @@ class _AddCropScreenState extends State<AddCropScreen> {
             decoration: inputDecoration(Icons.landscape),
           ),
         const SizedBox(height: 16),
+        const Text(
+          'Growth stage',
+          style: TextStyle(fontWeight: FontWeight.w600),
+        ),
+        const SizedBox(height: 8),
+        DropdownButtonFormField<String>(
+          initialValue: growthStage,
+          items: growthStages
+              .map(
+                (stage) => DropdownMenuItem(value: stage, child: Text(stage)),
+              )
+              .toList(),
+          onChanged: (value) {
+            if (value != null) setState(() => growthStage = value);
+          },
+          decoration: inputDecoration(Icons.spa_outlined),
+        ),
+        const SizedBox(height: 16),
         Field(
           controller: moisture,
-          label: 'Current soil moisture (%)',
+          label: 'Current soil moisture (%) (optional)',
           icon: Icons.water_drop_outlined,
           keyboard: TextInputType.number,
         ),
@@ -3288,10 +4553,14 @@ class _AddCropScreenState extends State<AddCropScreen> {
               );
               return;
             }
-            final parsedMoisture = int.tryParse(moisture.text);
-            if (parsedMoisture == null ||
-                parsedMoisture < 0 ||
-                parsedMoisture > 100) {
+            final rawMoisture = moisture.text.trim();
+            final parsedMoisture = rawMoisture.isEmpty
+                ? null
+                : int.tryParse(rawMoisture);
+            if (rawMoisture.isNotEmpty &&
+                (parsedMoisture == null ||
+                    parsedMoisture < 0 ||
+                    parsedMoisture > 100)) {
               ScaffoldMessenger.of(context).showSnackBar(
                 const SnackBar(
                   content: Text('Enter soil moisture from 0 to 100.'),
@@ -3299,7 +4568,7 @@ class _AddCropScreenState extends State<AddCropScreen> {
               );
               return;
             }
-            final currentMoisture = int.tryParse(moisture.text) ?? 45;
+            final currentMoisture = parsedMoisture ?? -1;
             final existing = widget.crop;
             if (existing == null) {
               await AppState.instance.addCrop(
@@ -3308,15 +4577,19 @@ class _AddCropScreenState extends State<AddCropScreen> {
                   farm,
                   'Planted today',
                   currentMoisture,
-                  currentMoisture < 30 ? 'Needs attention' : 'Healthy',
+                  currentMoisture >= 0 && currentMoisture < 30
+                      ? 'Needs attention'
+                      : 'Healthy',
+                  growthStage: growthStage,
                 ),
               );
             } else {
               final previousFarm = existing.farm;
               existing.name = type;
               existing.farm = farm;
+              existing.growthStage = growthStage;
               existing.moisture = currentMoisture;
-              existing.status = currentMoisture < 30
+              existing.status = currentMoisture >= 0 && currentMoisture < 30
                   ? 'Needs attention'
                   : 'Healthy';
               if (previousFarm != farm) {
@@ -3331,9 +4604,8 @@ class _AddCropScreenState extends State<AddCropScreen> {
               }
               await AppState.instance.updateCrop(existing);
             }
-            if (mounted) {
-              Navigator.pop(context);
-            }
+            if (!context.mounted) return;
+            Navigator.pop(context);
           },
           child: Padding(
             padding: EdgeInsets.all(14),
@@ -3381,6 +4653,13 @@ class _ScanScreenState extends State<ScanScreen> {
             )
           : Uri.parse('$aiServiceBase/predict');
       final req = http.MultipartRequest('POST', uri);
+      req.fields['language'] = AppState.instance.languageCode;
+      for (final crop in AppState.instance.crops) {
+        if (crop.id == selectedCropId) {
+          req.fields['crop_name'] = crop.name;
+          break;
+        }
+      }
       if (authenticated) {
         req.headers['Authorization'] = 'Bearer ${AppState.instance.token}';
       }
@@ -3392,15 +4671,21 @@ class _ScanScreenState extends State<ScanScreen> {
           contentType: http.MediaType.parse(image!.mimeType ?? 'image/jpeg'),
         ),
       );
-      final res = await req.send().timeout(const Duration(seconds: 20));
+      final res = await req.send().timeout(const Duration(seconds: 90));
       final body = jsonDecode(await res.stream.bytesToString());
       if (res.statusCode >= 200 && res.statusCode < 300) {
         if (body['supported'] == false) {
-          setState(
-            () => result =
-                body['message']?.toString() ??
-                'The image could not be classified. Try a clearer leaf photo.',
-          );
+          final review = body['vision_review']?.toString().trim();
+          final heading = AppState.instance.languageCode == 'ar'
+              ? 'مراجعة الصورة من Gemini:'
+              : 'Gemini image review:';
+          setState(() {
+            result = [
+              body['message']?.toString() ??
+                  'The image could not be classified. Try a clearer leaf photo.',
+              if (review != null && review.isNotEmpty) '$heading\n$review',
+            ].join('\n\n');
+          });
         } else {
           final symptoms = (body['symptoms'] as List? ?? const []).join(' · ');
           final actions = (body['preventive_actions'] as List? ?? const [])
@@ -3491,7 +4776,12 @@ class _ScanScreenState extends State<ScanScreen> {
                     ),
                   ],
                 )
-              : Image.memory(imageBytes!, fit: BoxFit.cover),
+              : Image.memory(
+                  imageBytes!,
+                  fit: BoxFit.contain,
+                  width: double.infinity,
+                  height: double.infinity,
+                ),
         ),
         const SizedBox(height: 16),
         Container(
@@ -3556,13 +4846,23 @@ class _ScanScreenState extends State<ScanScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Row(
+                Row(
                   children: [
-                    Icon(Icons.eco_outlined, color: green),
-                    SizedBox(width: 8),
-                    Text(
-                      'Scan result',
-                      style: TextStyle(fontWeight: FontWeight.w800, color: ink),
+                    const Icon(Icons.eco_outlined, color: green),
+                    const SizedBox(width: 8),
+                    const Expanded(
+                      child: Text(
+                        'Scan result',
+                        style: TextStyle(
+                          fontWeight: FontWeight.w800,
+                          color: ink,
+                        ),
+                      ),
+                    ),
+                    TextButton.icon(
+                      onPressed: busy || imageBytes == null ? null : analyze,
+                      icon: const Icon(Icons.refresh_rounded, size: 17),
+                      label: const Text('Retry'),
                     ),
                   ],
                 ),
@@ -3583,53 +4883,135 @@ class _ScanScreenState extends State<ScanScreen> {
   );
 }
 
-class HistoryScreen extends StatelessWidget {
+class HistoryScreen extends StatefulWidget {
   const HistoryScreen({super.key});
+  @override
+  State<HistoryScreen> createState() => _HistoryScreenState();
+}
+
+class _HistoryScreenState extends State<HistoryScreen> {
+  String farm = 'All farms';
+  String type = 'All activity';
   @override
   Widget build(BuildContext context) => AnimatedBuilder(
     animation: AppState.instance,
-    builder: (context, _) => ListView(
-      padding: const EdgeInsets.all(20),
-      children: [
-        const PageTitle('Crop history', 'Your farm activity over time'),
-        const SizedBox(height: 18),
-        if (AppState.instance.history.isEmpty)
-          const CardShell(
+    builder: (context, _) {
+      final state = AppState.instance;
+      final farms = ['All farms', ...state.farms.map((f) => f.name)];
+      final events = state.history.where((item) {
+        final matchFarm =
+            farm == 'All farms' ||
+            item.toLowerCase().contains(farm.toLowerCase());
+        final lower = item.toLowerCase();
+        final matchType =
+            type == 'All activity' ||
+            (type == 'Scans' && lower.contains('scan')) ||
+            (type == 'Irrigation' && lower.contains('irrigat')) ||
+            (type == 'Soil readings' && lower.contains('soil'));
+        return matchFarm && matchType;
+      }).toList();
+      return ListView(
+        padding: const EdgeInsets.all(24),
+        children: [
+          const PageTitle('Crop history', 'Your farm activity over time'),
+          const SizedBox(height: 18),
+          Wrap(
+            spacing: 12,
+            runSpacing: 10,
+            children: [
+              SizedBox(
+                width: 220,
+                child: DropdownButtonFormField<String>(
+                  key: ValueKey(farms.join('|')),
+                  initialValue: farms.contains(farm) ? farm : 'All farms',
+                  decoration: inputDecoration(Icons.landscape_outlined),
+                  items: farms
+                      .map(
+                        (item) => DropdownMenuItem(
+                          value: item,
+                          child: Text(item, overflow: TextOverflow.ellipsis),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (v) => setState(() => farm = v ?? 'All farms'),
+                ),
+              ),
+              SizedBox(
+                width: 200,
+                child: DropdownButtonFormField<String>(
+                  initialValue: type,
+                  decoration: inputDecoration(Icons.filter_list_rounded),
+                  items: const [
+                    DropdownMenuItem(
+                      value: 'All activity',
+                      child: Text('All activity'),
+                    ),
+                    DropdownMenuItem(value: 'Scans', child: Text('Scans')),
+                    DropdownMenuItem(
+                      value: 'Irrigation',
+                      child: Text('Irrigation'),
+                    ),
+                    DropdownMenuItem(
+                      value: 'Soil readings',
+                      child: Text('Soil readings'),
+                    ),
+                  ],
+                  onChanged: (v) => setState(() => type = v ?? 'All activity'),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 16),
+          CardShell(
             child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                CropPhoto(name: 'seedling', height: 140),
-                SizedBox(height: 12),
-                Text(
-                  'Your growing story starts here',
-                  style: TextStyle(
-                    color: ink,
-                    fontWeight: FontWeight.w800,
-                    fontSize: 16,
+                const SectionHeading(
+                  'Activity timeline',
+                  detail: 'Recent checks and care across your crops',
+                ),
+                const SizedBox(height: 10),
+                if (events.isEmpty)
+                  Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 28),
+                    child: Column(
+                      children: [
+                        Icon(
+                          state.history.isEmpty
+                              ? Icons.history_rounded
+                              : Icons.filter_alt_off_outlined,
+                          size: 34,
+                          color: muted,
+                        ),
+                        const SizedBox(height: 10),
+                        Text(
+                          state.history.isEmpty
+                              ? 'Your growing story starts here'
+                              : 'No activity matches these filters',
+                          style: const TextStyle(
+                            color: ink,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          state.history.isEmpty
+                              ? 'Crop checks and irrigation notes will show up here.'
+                              : 'Change the farm or activity filter to see more.',
+                          textAlign: TextAlign.center,
+                          style: const TextStyle(color: muted),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                SizedBox(height: 4),
-                Text(
-                  'Crop checks and irrigation notes will show up here.',
-                  maxLines: 2,
-                  overflow: TextOverflow.ellipsis,
-                  textAlign: TextAlign.center,
-                  style: TextStyle(color: muted, fontSize: 13, height: 1.45),
-                ),
+                for (var i = 0; i < events.length; i++)
+                  ActivityTile(text: events[i]),
               ],
             ),
           ),
-        ...AppState.instance.history.map((h) => ActivityTile(text: h)),
-        const SizedBox(height: 24),
-        const SectionHeading('Irrigation planner'),
-        const SizedBox(height: 8),
-        const Text(
-          'Recommendations are based on crop type, growth stage, soil moisture and local forecast.',
-          style: TextStyle(color: muted, fontSize: 13, height: 1.45),
-        ),
-        const SizedBox(height: 12),
-        ...AppState.instance.crops.map((c) => IrrigationCard(crop: c)),
-      ],
-    ),
+        ],
+      );
+    },
   );
 }
 
@@ -3640,14 +5022,17 @@ class IrrigationCard extends StatelessWidget {
     final state = AppState.instance;
     if (state.token == null || crop.id == null) return null;
     try {
+      final baseUri = Uri.parse(
+        '$apiBase/api/irrigation/recommendation/${crop.id}',
+      );
+      final uri = crop.moisture >= 0
+          ? baseUri.replace(
+              queryParameters: {'soilMoisture': '${crop.moisture}'},
+            )
+          : baseUri;
       final r = await http
-          .get(
-            Uri.parse(
-              '$apiBase/api/irrigation/recommendation/${crop.id}?soilMoisture=${crop.moisture}',
-            ),
-            headers: state.headers,
-          )
-          .timeout(const Duration(seconds: 8));
+          .get(uri, headers: state.headers)
+          .timeout(const Duration(seconds: 15));
       if (r.statusCode == 200) return jsonDecode(r.body);
     } catch (_) {}
     return null;
@@ -3718,7 +5103,7 @@ class IrrigationCard extends StatelessWidget {
     };
     final cutoff = cutoffs[crop.name] ?? 33;
     final fallback = crop.moisture < 0
-        ? 'Enter a soil-moisture reading to get an irrigation recommendation.'
+        ? 'Record irrigation and select the farm soil type to start an estimate.'
         : crop.moisture < cutoff
         ? 'Moisture is below the crop-specific guide. Check irrigation today and consider current weather conditions.'
         : 'Moisture is at or above the crop-specific guide. Recheck the soil tomorrow and check the local forecast.';
@@ -3726,51 +5111,96 @@ class IrrigationCard extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Row(
-            children: [
-              const Icon(Icons.water_drop, color: green),
-              const SizedBox(width: 8),
-              Text(
-                crop.name,
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-              const Spacer(),
-              Text(
-                crop.moisture < 0 ? 'No reading' : '${crop.moisture}% moisture',
-                style: const TextStyle(color: muted),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
           FutureBuilder<Map<String, dynamic>?>(
             future: _recommendation(),
-            builder: (context, s) => Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  s.data?['recommendation'] ?? fallback,
-                  style: const TextStyle(
-                    color: ink,
-                    height: 1.4,
-                    fontWeight: FontWeight.w600,
+            builder: (context, s) {
+              final data = s.data;
+              final source = data?['moistureSource'];
+              final moistureLabel = source == 'measured'
+                  ? '${data?['soilMoisture'] ?? crop.moisture}% · measured'
+                  : source == 'estimated'
+                  ? '${data?['moistureEstimate'] ?? 'Estimate unavailable'} · estimate only'
+                  : crop.moisture >= 0
+                  ? '${crop.moisture}% · measured'
+                  : 'No reading';
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.water_drop, color: green),
+                      const SizedBox(width: 8),
+                      Text(
+                        crop.name,
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      const Spacer(),
+                      Flexible(
+                        child: Text(
+                          moistureLabel,
+                          textAlign: TextAlign.end,
+                          style: const TextStyle(color: muted, fontSize: 12),
+                        ),
+                      ),
+                    ],
                   ),
-                ),
-                if (s.data != null)
+                  const SizedBox(height: 10),
                   Text(
-                    '${s.data?['explanation']} Next check: ${s.data?['nextCheck']}.',
+                    data?['recommendation'] ?? fallback,
                     style: const TextStyle(
-                      color: muted,
-                      fontSize: 12,
+                      color: ink,
                       height: 1.4,
+                      fontWeight: FontWeight.w600,
                     ),
                   ),
-                if (s.hasError || s.data == null)
-                  const Text(
-                    'Forecast is unavailable; use local weather conditions.',
-                    style: TextStyle(color: muted, fontSize: 12),
-                  ),
-              ],
-            ),
+                  if (data != null)
+                    Text(
+                      '${data['explanation']} Next check: ${data['nextCheck']}.',
+                      style: const TextStyle(
+                        color: muted,
+                        fontSize: 12,
+                        height: 1.4,
+                      ),
+                    ),
+                  if (source == 'estimated')
+                    Container(
+                      margin: const EdgeInsets.only(top: 8),
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFFF6DF),
+                        borderRadius: BorderRadius.circular(10),
+                      ),
+                      child: Text(
+                        data?['estimateExplanation'] ??
+                            'This is an estimate, not a sensor reading.',
+                        style: const TextStyle(
+                          color: ink,
+                          fontSize: 12,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                  if (source == 'unavailable' &&
+                      data?['estimateExplanation'] != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 6),
+                      child: Text(
+                        data!['estimateExplanation'],
+                        style: const TextStyle(
+                          color: muted,
+                          fontSize: 12,
+                          height: 1.4,
+                        ),
+                      ),
+                    ),
+                  if (s.hasError || s.data == null)
+                    const Text(
+                      'Could not load the recommendation. Check the API connection and try again.',
+                      style: TextStyle(color: muted, fontSize: 12),
+                    ),
+                ],
+              );
+            },
           ),
           Wrap(
             children: [
@@ -3778,7 +5208,19 @@ class IrrigationCard extends StatelessWidget {
                 onPressed: () async {
                   final reading = await _enterMoisture(context);
                   if (reading != null && reading >= 0 && reading <= 100) {
-                    await AppState.instance.recordSoil(crop, reading);
+                    try {
+                      await AppState.instance.recordSoil(crop, reading);
+                    } catch (error) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              error.toString().replaceFirst('Exception: ', ''),
+                            ),
+                          ),
+                        );
+                      }
+                    }
                   }
                 },
                 child: const Text('Update soil reading'),
@@ -3786,8 +5228,21 @@ class IrrigationCard extends StatelessWidget {
               TextButton(
                 onPressed: () async {
                   final amount = await _enterWater(context);
-                  if (amount != null && amount >= 0)
-                    await AppState.instance.recordIrrigation(crop, amount);
+                  if (amount != null && amount >= 0) {
+                    try {
+                      await AppState.instance.recordIrrigation(crop, amount);
+                    } catch (error) {
+                      if (context.mounted) {
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                              error.toString().replaceFirst('Exception: ', ''),
+                            ),
+                          ),
+                        );
+                      }
+                    }
+                  }
                 },
                 child: const Text('Record irrigation'),
               ),
@@ -3805,7 +5260,7 @@ class ProfileScreen extends StatelessWidget {
   Widget build(BuildContext context) => ListView(
     padding: const EdgeInsets.all(20),
     children: [
-      const PageTitle('Profile', 'Your FarmMind account'),
+      const PageTitle('Settings', 'Manage your account and preferences'),
       const SizedBox(height: 18),
       ClipRRect(
         borderRadius: BorderRadius.circular(22),
@@ -3919,18 +5374,108 @@ class ProfileScreen extends StatelessWidget {
           ],
         ),
       ),
+      const SizedBox(height: 18),
+      const SectionHeading(
+        'Preferences',
+        detail: 'Set how FarmMind works for you',
+      ),
+      const SizedBox(height: 8),
+      CardShell(
+        child: Column(
+          children: [
+            ListTile(
+              leading: const Icon(Icons.language_rounded, color: green),
+              title: const Text('Language'),
+              subtitle: const Text('Choose your app language'),
+              trailing: DropdownButton<String>(
+                value: AppState.instance.languageCode,
+                underline: const SizedBox.shrink(),
+                items: const [
+                  DropdownMenuItem(value: 'en', child: Text('English')),
+                  DropdownMenuItem(value: 'ar', child: Text('العربية')),
+                ],
+                onChanged: (value) {
+                  if (value != null) AppState.instance.setLanguage(value);
+                },
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              leading: const Icon(Icons.straighten_rounded, color: green),
+              title: const Text('Measurement units'),
+              subtitle: const Text('Area and weather measurements'),
+              trailing: DropdownButton<String>(
+                value: AppState.instance.measurementSystem,
+                underline: const SizedBox.shrink(),
+                items: const [
+                  DropdownMenuItem(value: 'Metric', child: Text('Metric')),
+                  DropdownMenuItem(value: 'Imperial', child: Text('Imperial')),
+                ],
+                onChanged: (value) {
+                  if (value != null) {
+                    AppState.instance.setMeasurementSystem(value);
+                  }
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 16),
+      const SectionHeading(
+        'Notifications',
+        detail: 'Choose which care reminders you receive',
+      ),
+      const SizedBox(height: 8),
+      CardShell(
+        child: SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          value: AppState.instance.alertsEnabled,
+          activeThumbColor: green,
+          secondary: const Icon(
+            Icons.notifications_active_outlined,
+            color: green,
+          ),
+          title: const Text('Crop care reminders'),
+          subtitle: const Text('Alerts for irrigation and crop checks'),
+          onChanged: AppState.instance.setAlerts,
+        ),
+      ),
+      const SizedBox(height: 16),
+      const SectionHeading(
+        'Appearance',
+        detail: 'FarmMind uses a calm, light field dashboard',
+      ),
+      const SizedBox(height: 8),
+      CardShell(
+        child: const ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(Icons.light_mode_outlined, color: green),
+          title: Text('Light theme'),
+          subtitle: Text('Designed for clear field use'),
+          trailing: Icon(Icons.check_circle, color: green),
+        ),
+      ),
       const SizedBox(height: 20),
       OutlinedButton.icon(
         style: OutlinedButton.styleFrom(
           foregroundColor: const Color(0xFFB34335),
           side: const BorderSide(color: Color(0xFFE7C8C3)),
         ),
-        onPressed: () {
-          AppState.instance.farmer = 'Farmer';
-          AppState.instance.token = null;
-          AppState.instance.farms.clear();
-          AppState.instance.crops.clear();
-          AppState.instance.history.clear();
+        onPressed: () async {
+          final state = AppState.instance;
+          if (state.token != null) {
+            try {
+              await http
+                  .post(
+                    Uri.parse('$apiBase/api/auth/logout'),
+                    headers: state.headers,
+                  )
+                  .timeout(const Duration(seconds: 5));
+            } catch (_) {}
+          }
+          state.clearSession();
+          if (!context.mounted) return;
           Navigator.pushAndRemoveUntil(
             context,
             MaterialPageRoute(builder: (_) => const LoginScreen()),
@@ -4124,21 +5669,21 @@ class CardShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Material(
     color: Colors.white,
-    borderRadius: BorderRadius.circular(18),
+    borderRadius: BorderRadius.circular(12),
     child: InkWell(
       onTap: onTap,
-      borderRadius: BorderRadius.circular(18),
+      borderRadius: BorderRadius.circular(12),
       child: Container(
         margin: const EdgeInsets.only(bottom: 10),
-        padding: const EdgeInsets.all(15),
+        padding: const EdgeInsets.all(16),
         decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: const Color(0xFFE9EEE7)),
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(color: const Color(0xFFE3E9E3)),
           boxShadow: const [
             BoxShadow(
               color: Color(0x080D2416),
-              blurRadius: 16,
-              offset: Offset(0, 5),
+              blurRadius: 10,
+              offset: Offset(0, 3),
             ),
           ],
         ),
@@ -4214,65 +5759,48 @@ class PageTitle extends StatelessWidget {
   final String? action;
   final VoidCallback? onAction;
   @override
-  Widget build(BuildContext context) {
-    final lower = title.toLowerCase();
-    final icon = lower.contains('farm')
-        ? Icons.landscape_rounded
-        : lower.contains('crop')
-        ? Icons.spa_rounded
-        : lower.contains('profile')
-        ? Icons.person_rounded
-        : lower.contains('history')
-        ? Icons.timeline_rounded
-        : lower.contains('plant')
-        ? Icons.eco_rounded
-        : Icons.auto_awesome_rounded;
-    return Row(
-      children: [
-        Container(
-          width: 48,
-          height: 48,
-          decoration: BoxDecoration(
-            color: const Color(0xFFE5F0E5),
-            borderRadius: BorderRadius.circular(16),
-          ),
-          child: Icon(icon, color: green, size: 24),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: const TextStyle(
-                  fontSize: 22,
-                  height: 1.1,
-                  fontWeight: FontWeight.w800,
-                  color: ink,
-                ),
+  Widget build(BuildContext context) => Row(
+    crossAxisAlignment: CrossAxisAlignment.center,
+    children: [
+      Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              title.toUpperCase(),
+              style: const TextStyle(
+                color: green,
+                fontSize: 10,
+                letterSpacing: 1.1,
+                fontWeight: FontWeight.w800,
               ),
-              const SizedBox(height: 4),
-              Text(
-                subtitle,
-                style: const TextStyle(color: muted, fontSize: 12),
-              ),
-            ],
-          ),
-        ),
-        if (action != null)
-          IconButton.filledTonal(
-            tooltip: action,
-            onPressed: onAction,
-            style: IconButton.styleFrom(
-              backgroundColor: const Color(0xFFE5F0E5),
-              foregroundColor: green,
             ),
-            icon: const Icon(Icons.add_rounded),
-          ),
+            const SizedBox(height: 4),
+            Text(
+              title,
+              style: const TextStyle(
+                fontSize: 25,
+                height: 1.15,
+                fontWeight: FontWeight.w800,
+                color: ink,
+              ),
+            ),
+            const SizedBox(height: 5),
+            Text(subtitle, style: const TextStyle(color: muted, fontSize: 13)),
+          ],
+        ),
+      ),
+      if (action != null) ...[
+        const SizedBox(width: 10),
+        FilledButton.icon(
+          onPressed: onAction,
+          style: primaryButton,
+          icon: const Icon(Icons.add_rounded, size: 18),
+          label: Text(action!),
+        ),
       ],
-    );
-  }
+    ],
+  );
 }
 
 class SectionHeading extends StatelessWidget {
@@ -4304,7 +5832,7 @@ class SectionHeading extends StatelessWidget {
             ),
             if (detail != null) ...[
               const SizedBox(height: 3),
-              Text(detail!, style: const TextStyle(color: muted, fontSize: 10)),
+              Text(detail!, style: const TextStyle(color: muted, fontSize: 11)),
             ],
           ],
         ),
@@ -4344,15 +5872,15 @@ InputDecoration inputDecoration(IconData icon) => InputDecoration(
   filled: true,
   fillColor: Colors.white,
   border: OutlineInputBorder(
-    borderRadius: BorderRadius.circular(14),
+    borderRadius: BorderRadius.circular(10),
     borderSide: BorderSide.none,
   ),
   enabledBorder: OutlineInputBorder(
-    borderRadius: BorderRadius.circular(14),
+    borderRadius: BorderRadius.circular(10),
     borderSide: const BorderSide(color: Color(0xFFE5EAE5)),
   ),
   focusedBorder: OutlineInputBorder(
-    borderRadius: BorderRadius.circular(14),
+    borderRadius: BorderRadius.circular(10),
     borderSide: const BorderSide(color: green, width: 1.5),
   ),
   contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 15),
@@ -4361,7 +5889,7 @@ const primaryButton = ButtonStyle(
   backgroundColor: WidgetStatePropertyAll(green),
   foregroundColor: WidgetStatePropertyAll(Colors.white),
   shape: WidgetStatePropertyAll(
-    RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(14))),
+    RoundedRectangleBorder(borderRadius: BorderRadius.all(Radius.circular(10))),
   ),
 );
 

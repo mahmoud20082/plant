@@ -10,6 +10,11 @@ frontend/farm_mind/android/local.properties
 # Local package/build caches
 .pub-cache/
 .maven/
+node_modules/
+**/node_modules/
+frontend/web/dist/
+frontend/web/.vite/
+*.tsbuildinfo
 **/target/
 **/build/
 

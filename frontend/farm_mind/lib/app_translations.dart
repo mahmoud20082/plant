@@ -1,4 +1,98 @@
 const Map<String, String> _arabicText = {
+  'Soil type': 'نوع التربة',
+  'Unknown': 'غير محدد',
+  'Sandy': 'رملية',
+  'Loam': 'طميية',
+  'Silt': 'غرينية',
+  'Clay': 'طينية',
+  'Current soil moisture (%) (optional)': 'رطوبة التربة الحالية (%) (اختياري)',
+  'No reading': 'لا توجد قراءة',
+  'Estimate unavailable': 'التقدير غير متاح',
+  'measured': 'مقاس',
+  'estimate only': 'تقديري فقط',
+  'Estimated moisture': 'رطوبة التربة المقدّرة',
+  'This is an estimate, not a sensor reading.': 'هذا تقدير وليس قراءة من حساس.',
+  'Could not load the recommendation. Check the API connection and try again.':
+      'تعذر تحميل التوصية. تحقق من اتصال الخدمة وحاول مجددًا.',
+  'Connect to the FarmMind server to sign in and sync your farm data.':
+      'اتصل بخادم FarmMind لتسجيل الدخول ومزامنة بيانات مزرعتك.',
+  'Estimate only · not a sensor reading.': 'تقدير فقط · ليس قراءة من حساس.',
+  'Record irrigation and select the farm soil type to start an estimate.':
+      'سجّل موعد الري وحدد نوع تربة المزرعة لبدء التقدير.',
+  'Record an irrigation and choose the farm soil type to start an estimate':
+      'سجّل عملية ري واختر نوع تربة المزرعة لبدء التقدير',
+  'Record each watering to start a rough estimate.':
+      'سجّل مواعيد الري لبدء تقدير تقريبي.',
+  'Soil type is missing. Edit the farm and select Sandy, Loam, Silt, or Clay to estimate moisture.':
+      'نوع التربة غير محدد. عدّل المزرعة واختر تربة رملية أو طميية أو غرينية أو طينية للتقدير.',
+  'Likely dry': 'غالبًا جافة',
+  'Possibly moist': 'قد تكون رطبة',
+  'Recently watered': 'تم ريها مؤخرًا',
+  'The estimate suggests checking irrigation today':
+      'يشير التقدير إلى ضرورة فحص الحاجة للري اليوم',
+  'The estimate suggests moisture may be adequate; check before watering':
+      'قد تكون الرطوبة كافية وفقًا للتقدير؛ افحص التربة قبل الري',
+  'The estimate suggests recently watered soil; verify before the next irrigation':
+      'وفقًا للتقدير، رُويت التربة مؤخرًا؛ تحقق منها قبل الري التالي',
+  'Check the soil before watering; rain may be near':
+      'افحص التربة قبل الري لاحتمال سقوط المطر قريبًا',
+  'Estimate only. Based on recorded irrigation time, soil texture, crop and growth stage, temperature, and rain forecast; verify the soil by hand before watering.':
+      'تقدير فقط وليس قراءة حساس. يعتمد على موعد الري المسجل ونوع التربة والمحصول ومرحلة نموه والحرارة وتوقع المطر؛ افحص التربة يدويًا قبل الري.',
+  'No soil reading or recorded irrigation is available yet. Record each watering to start a rough estimate.':
+      'لا توجد قراءة للتربة أو عملية ري مسجلة بعد. سجّل مواعيد الري لبدء تقدير تقريبي.',
+  'Farm details': 'تفاصيل المزرعة',
+  'Area': 'المساحة',
+  'Crops in this farm': 'المحاصيل في هذه المزرعة',
+  'Add a crop to start monitoring this farm.':
+      'أضف محصولًا لبدء متابعة هذه المزرعة.',
+  'Edit farm': 'تعديل المزرعة',
+  'Planting date': 'تاريخ الزراعة',
+  'Expected harvest date (optional)': 'موعد الحصاد المتوقع (اختياري)',
+  'Choose expected harvest date': 'اختر موعد الحصاد المتوقع',
+  'Clear date': 'مسح التاريخ',
+  'Expected harvest': 'الحصاد المتوقع',
+  'Not set': 'غير محدد',
+  'Growth stage': 'مرحلة النمو',
+  'Vegetative': 'النمو الخضري',
+  'Leaf development': 'نمو الأوراق',
+  'Flowering': 'الإزهار',
+  'Fruiting': 'الإثمار',
+  'Mature': 'النضج',
+  'Planted': 'تاريخ الزراعة',
+  'Attention': 'يحتاج متابعة',
+  'View details': 'عرض التفاصيل',
+  'Harvest date must be after the planting date.':
+      'يجب أن يكون موعد الحصاد بعد تاريخ الزراعة.',
+  'Record observation': 'تسجيل ملاحظة',
+  'Describe what you noticed on the crop.': 'اكتب ما لاحظته على المحصول.',
+  'Observation saved.': 'تم حفظ الملاحظة.',
+  'Could not save observation': 'تعذر حفظ الملاحظة',
+  'What should you check?': 'ما الذي تريد متابعته؟',
+  'Reminder note': 'تفاصيل التذكير',
+  'Reminder scheduled': 'تم جدولة التذكير',
+  'Reminders & alerts': 'التذكيرات والتنبيهات',
+  'Set a reminder to remember the next crop check.':
+      'أضف تذكيرًا لموعد متابعة المحصول القادم.',
+  'Add observation': 'إضافة ملاحظة',
+  'Add reminder': 'إضافة تذكير',
+  'Scan this crop': 'افحص هذا المحصول',
+  'Reminders': 'التذكيرات',
+  'Crop timeline': 'الخط الزمني للمحصول',
+  'Measurements, scans, irrigation and observations will appear here.':
+      'ستظهر هنا القياسات والفحوصات والري والملاحظات.',
+  'Farm observation': 'ملاحظة زراعية',
+  'Model confidence': 'درجة ثقة النموذج',
+  'Possible symptoms': 'أعراض محتملة',
+  'Preventive actions': 'إجراءات وقائية',
+  'Possible disease': 'مرض محتمل',
+  'No additional information was returned.': 'لم تُرجع الخدمة معلومات إضافية.',
+  'Analyzed': 'تاريخ التحليل',
+  '5-day forecast': 'توقعات ٥ أيام',
+  'Choose farm': 'اختر المزرعة',
+  'This week vs 60% target': 'هذا الأسبوع مقارنة بهدف ٦٠٪',
+  'Record a soil reading to see this week’s moisture trend.':
+      'سجّل قراءة للتربة لمشاهدة تغيّر الرطوبة خلال هذا الأسبوع.',
+  'Logout': 'تسجيل الخروج',
   'Home': 'الرئيسية',
   'FarmMind': 'FarmMind',
   'Farms': 'المزارع',
@@ -8,6 +102,11 @@ const Map<String, String> _arabicText = {
   'Workspace': 'مساحة العمل',
   'Manage': 'إدارة',
   'Overview': 'نظرة عامة',
+  'Your fields, at a glance': 'حقولك الزراعية في لمحة سريعة',
+  'Search farms and crops': 'ابحث عن المزارع والمحاصيل',
+  'Type a farm or crop name': 'اكتب اسم مزرعة أو محصول',
+  'No matching farms or crops': 'لا توجد مزارع أو محاصيل مطابقة',
+  'Notifications': 'الإشعارات',
   'Crop monitoring': 'متابعة المحاصيل',
   'Plant scanner': 'فاحص النباتات',
   'Smart irrigation': 'الري الذكي',
@@ -76,6 +175,18 @@ const Map<String, String> _arabicText = {
   'FIELD REPORT · TODAY': 'تقرير المزرعة · اليوم',
   "Here is your farm's health overview.": 'إليك ملخصًا عن حالة مزرعتك.',
   'Scan a plant': 'افحص نباتًا',
+  'AI is ready. Plant type will be identified automatically from the photo.':
+      'الذكاء الاصطناعي جاهز. سيتعرف تلقائيًا على نوع النبات من الصورة.',
+  'AI classifier is not ready yet.': 'نموذج الذكاء الاصطناعي غير جاهز بعد.',
+  'Classifier has not loaded yet. It loads when the first valid photo is submitted.':
+      'لم يتم تحميل النموذج بعد. سيُحمّل عند إرسال أول صورة صالحة.',
+  'AI service status is unknown.': 'حالة خدمة الذكاء الاصطناعي غير معروفة.',
+  'AI health check returned an invalid response.':
+      'أعادت خدمة الذكاء الاصطناعي استجابة غير صالحة.',
+  'Checking AI service…': 'جارٍ التحقق من خدمة الذكاء الاصطناعي…',
+  'Selecting a crop is optional. The AI detects plant type from the uploaded image.':
+      'اختيار المحصول اختياري. يتعرف الذكاء الاصطناعي على نوع النبات من الصورة.',
+  'Retry AI connection': 'إعادة محاولة الاتصال بالذكاء الاصطناعي',
   'View crops': 'عرض المحاصيل',
   'Total farms': 'إجمالي المزارع',
   'Farm': 'مزرعة',
@@ -115,9 +226,6 @@ const Map<String, String> _arabicText = {
   'Check connection; irrigation can use manual soil readings.':
       'تحقق من الاتصال؛ يمكنك استخدام قراءات التربة يدويًا للري.',
   'Soil moisture': 'رطوبة التربة',
-  'This week vs 60% target': 'هذا الأسبوع مقارنة بهدف ٦٠٪',
-  'Record a soil reading to see this week’s moisture trend.':
-      'سجّل قراءة للتربة لمشاهدة تغيّر الرطوبة خلال هذا الأسبوع.',
   'Mon': 'الإثنين',
   'Tue': 'الثلاثاء',
   'Wed': 'الأربعاء',
@@ -177,7 +285,6 @@ const Map<String, String> _arabicText = {
   'A few details help organize your farm.':
       'بعض التفاصيل تساعدك على تنظيم مزرعتك.',
   'Set up your growing space': 'أعدّ مساحة الزراعة',
-  'Edit farm': 'تعديل المزرعة',
   'Crop health': 'صحة المحصول',
   'Plant health check': 'فحص صحة النبات',
   'Get a quick AI-assisted look at a leaf.':
@@ -233,7 +340,6 @@ const Map<String, String> _arabicText = {
   'Record irrigation': 'تسجيل الري',
   'Record irrigation amount': 'سجّل كمية الري',
   'Water amount (litres)': 'كمية المياه (لتر)',
-  'No reading': 'لا توجد قراءة',
   'Enter a soil-moisture reading to get an irrigation recommendation.':
       'أدخل قراءة رطوبة التربة للحصول على توصية بالري.',
   'Moisture is below the crop-specific guide. Check irrigation today and consider current weather conditions.':

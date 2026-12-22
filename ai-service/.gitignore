@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+.pytest_cache/
+.hf-cache/
+.cache/
+ml_models/*.joblib
+ml_models/*.pt
+ml_models/*.pth
+ml_models/*.safetensors
+model/*.keras
+model/*.h5
+model/*.tflite
