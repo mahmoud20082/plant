@@ -29,11 +29,14 @@ logger = logging.getLogger(__name__)
 async def lifespan(application: FastAPI):
     configure_logging(settings.log_level)
     logger.info("Starting %s environment=%s", settings.service_name, settings.environment)
-    if settings.auto_load_models:
+    if settings.auto_load_models and settings.disease_model_backend != "gemini":
         await asyncio.gather(
             asyncio.to_thread(disease_classifier.load_once),
             asyncio.to_thread(yield_model.load_once),
         )
+    elif settings.auto_load_models:
+        await asyncio.to_thread(disease_classifier.load_once)
+        await asyncio.to_thread(yield_model.load_once)
     yield
     logger.info("Stopping %s", settings.service_name)
 

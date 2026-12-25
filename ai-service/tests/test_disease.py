@@ -110,3 +110,28 @@ def test_low_confidence_explains_missing_gemini_key(monkeypatch):
     body = response.json()
     assert body["vision_review_status"] == "unavailable"
     assert "key is not configured" in body["vision_review"]
+
+
+def test_gemini_reviews_image_when_local_runtime_is_unavailable(monkeypatch):
+    disease_classifier.model = None
+    disease_classifier.labels = []
+    disease_classifier.backend = None
+    disease_classifier.load_error = "Windows blocked a local runtime DLL"
+    monkeypatch.setattr(disease_detection, "settings", replace(
+        disease_detection.settings, gemini_image_review_enabled=True, gemini_api_key="test-key"
+    ))
+    monkeypatch.setattr(disease_detection, "review_leaf_image", lambda image, crop, language: "Likely tomato leaf with visible brown spotting; cause is uncertain.")
+
+    output = io.BytesIO()
+    _sharp_leaf_like_image().save(output, format="JPEG")
+    with TestClient(app) as client:
+        response = client.post("/predict", data={"language": "en"},
+                               files={"file": ("leaf.jpg", output.getvalue(), "image/jpeg")})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["supported"] is False
+    assert body["model_backend"] == "gemini-vision"
+    assert body["confidence"] == 0
+    assert body["vision_review_status"] == "ready"
+    assert "cause is uncertain" in body["vision_review"]

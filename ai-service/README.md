@@ -6,7 +6,7 @@ Python/FastAPI service for image classification and agricultural recommendations
 
 | Feature | Status |
 |---|---|
-| Plant disease screening | Local classifier plus an optional Gemini image review only when the local score is below the review threshold. The review remains a second opinion and does not change the local model score. Auto mode prefers Hugging Face/PyTorch `neghani/plantvillage-resnet18`, then uses the local Keras artifact if the PyTorch runtime cannot load. |
+| Plant disease screening | Auto mode prefers Hugging Face/PyTorch `neghani/plantvillage-resnet18`, then the local Keras artifact. Gemini reviews low-confidence results and can serve as the primary screening path when local native runtimes are blocked. Gemini output remains an uncertain visual review, not a confirmed diagnosis. |
 | Nutrient deficiency | API and adapter boundary implemented; returns `model_not_available`. No separate validated nutrient model/dataset exists here. It never reuses the disease classifier. |
 | Agricultural chatbot | Google Gen AI SDK Interactions API integration; requires `GEMINI_API_KEY`. Otherwise returns `provider_not_configured`. |
 | Yield prediction | Inference endpoint loads only a trained artifact. Training pipeline uses a real CSV, a Random Forest, a holdout split, and outputs MAE/R². No artifact or training dataset is included, so prediction is unavailable until trained. |
@@ -35,7 +35,7 @@ For CPU-only PyTorch, install the matching CPU wheel from the [official PyTorch 
 python -m uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-`main.py:app` is retained for the existing run command; the modular entry point is `app.main:app`. Startup loads configured models once. The Hugging Face model is downloaded/cached on first use when the PyTorch adapter is available. If that fails in `auto` mode, the service tries the local `model/plant_disease.keras` plus matching `model/labels.json` if TensorFlow is installed. Use `DISEASE_MODEL_BACKEND=huggingface` to require PyTorch only, or `keras` for the local legacy model. The service loads `ai-service/.env` on startup.
+`main.py:app` is retained for the existing run command; the modular entry point is `app.main:app`. Startup loads configured models once. The Hugging Face model is downloaded/cached on first use when the PyTorch adapter is available. If that fails in `auto` mode, the service tries the local `model/plant_disease.keras` plus matching `model/labels.json` if TensorFlow is installed. Use `DISEASE_MODEL_BACKEND=huggingface` to require PyTorch only, `keras` for the local legacy model, or `gemini` to bypass blocked local runtimes. In Gemini mode set `GEMINI_API_KEY` in `.env`. The service loads `ai-service/.env` on startup.
 
 Check `http://localhost:8000/health` and `http://localhost:8000/docs`. `/health` reports each optional feature independently; `/ready` reports whether the API process is accepting requests.
 

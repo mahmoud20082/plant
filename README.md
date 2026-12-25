@@ -54,7 +54,7 @@ python -m pip install -r requirements.txt
 python -m uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
-Open `http://localhost:8000/health` to inspect TensorFlow and classifier readiness. TensorFlow is checked in a separate process; the model loads on the first valid scan. When running in an Android emulator, use `--dart-define=AI_SERVICE_URL=http://10.0.2.2:8000`; Chrome uses `http://localhost:8000` by default. Keep the AI process running while scanning. See `ai-service/README.md` for model details and limitations.
+Open `http://localhost:8000/health` to inspect analysis readiness. If Windows blocks the local PyTorch/TensorFlow DLLs, set `DISEASE_MODEL_BACKEND=gemini` in `ai-service/.env` and configure `GEMINI_API_KEY` there. Gemini then reviews the uploaded image and labels its result as an uncertain visual screening. When running in an Android emulator, use `--dart-define=AI_SERVICE_URL=http://10.0.2.2:8000`; Chrome uses `http://localhost:8000` by default. Keep the AI process running while scanning. See `ai-service/README.md` for model details and limitations.
 
 ### Flutter app
 

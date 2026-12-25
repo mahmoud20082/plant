@@ -42,8 +42,13 @@ class DiseaseClassifier:
                 return
             backend = settings.disease_model_backend
             errors: list[str] = []
-            if backend not in {"auto", "huggingface", "keras"}:
+            if backend not in {"auto", "huggingface", "keras", "gemini"}:
                 self.load_error = f"Unsupported DISEASE_MODEL_BACKEND: {backend}"
+                return
+            if backend == "gemini":
+                self.backend = "gemini-vision"
+                self.load_error = "Remote Gemini vision mode is selected."
+                logger.info("Using Gemini vision fallback without loading local runtimes")
                 return
             if backend in {"auto", "huggingface"}:
                 try:

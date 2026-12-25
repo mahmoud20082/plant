@@ -24,6 +24,48 @@ async def _analyze_upload(upload: UploadFile, crop_name: str | None, language: s
         if quality == "low_resolution":
             raise ImageInputError("The image resolution is too low. Upload a clearer photo of one leaf.", 422, quality)
         if not disease_classifier.ready:
+            if settings.gemini_image_review_enabled and settings.gemini_api_key:
+                try:
+                    review = await asyncio.to_thread(
+                        review_leaf_image, image, crop_name, "ar" if language == "ar" else "en"
+                    )
+                    return DiseaseResponse(
+                        supported=False,
+                        message=(
+                            "تم تحليل الصورة عبر Gemini كمراجعة بصرية احتمالية. لا يوجد نموذج محلي متاح، لذلك لا توجد درجة تصنيف."
+                            if language == "ar" else
+                            "Gemini provided a visual screening. The local classifier is unavailable, so no classifier score is available."
+                        ),
+                        plant="غير محدد" if language == "ar" else "Uncertain",
+                        plant_type="غير محدد" if language == "ar" else "Uncertain",
+                        model_backend="gemini-vision",
+                        predicted_disease="مراجعة بصرية احتمالية" if language == "ar" else "Uncertain visual review",
+                        confidence=0,
+                        top_predictions=[],
+                        vision_review=review,
+                        vision_review_status="ready",
+                        explanation=review,
+                        recommendations=[
+                            "استشر مهندسًا زراعيًا قبل استخدام أي علاج."
+                            if language == "ar" else
+                            "Confirm with an agricultural specialist before applying treatment."
+                        ],
+                        preventive_actions=[],
+                        symptoms=[],
+                        image_quality_status=quality,
+                        warning=(
+                            "النتيجة مراجعة احتمالية بالذكاء الاصطناعي وليست تشخيصًا مؤكدًا."
+                            if language == "ar" else
+                            "This is a probabilistic AI image review, not a confirmed diagnosis."
+                        ),
+                        disclaimer=(
+                            "لا تعتمد على النتيجة وحدها لتحديد العلاج."
+                            if language == "ar" else
+                            "Do not rely on this result alone to choose treatment."
+                        ),
+                    )
+                except Exception as exc:
+                    logger.warning("Gemini fallback unavailable error_type=%s", type(exc).__name__)
             raise DiseaseModelUnavailable(disease_classifier.load_error or "Disease model is not ready")
         result = await asyncio.to_thread(analyze, image, quality, crop_name)
         if not result.supported:
